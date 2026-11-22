@@ -16,11 +16,13 @@ const ls = {
 Object.defineProperty(window, 'localStorage', { value: ls, configurable: true });
 
 // ---- Android bridge ----
-const SYNC = ['isLoggedIn', 'getUserName', 'isBlocked', 'isNetworkAvailable', 'getHistory', 'getPlayState', 'getQualityPref', 'getNotifications'];
+const SYNC = ['isLoggedIn', 'getUserName', 'isBlocked', 'isNetworkAvailable', 'getHistory', 'getPlayState', 'getQualityPref', 'getNotifications',
+  'searchLocal', 'searchDebug', 'getControl'];
 const ASYNC = ['saveUserName', 'login', 'logout', 'listFiles', 'searchFiles', 'resolvePoster', 'resolveBackdrop', 'savePosterFile',
   'saveCustomPosterFile', 'deletePosterFile', 'openFile', 'openFileEx', 'removeHistory', 'clearHistory', 'clearPlayState', 'getFolderChain',
   'resolveMulti', 'setQualityPref', 'openHtmlFile', 'downloadFile', 'cancelDownload', 'pauseDownload', 'deleteDownloadedFile',
-  'downloadFolder', 'downloadSelection', 'playLocalFile', 'markNotificationsRead', 'clearNotifications'];
+  'downloadFolder', 'downloadSelection', 'playLocalFile', 'markNotificationsRead', 'clearNotifications',
+  'reportScreen', 'logEvent', 'updateAccept', 'updateLater'];
 const Android = {};
 SYNC.forEach((n) => { Android[n] = (...a) => ipcRenderer.sendSync('a:sync', n, a); });
 ASYNC.forEach((n) => { Android[n] = (...a) => { ipcRenderer.send('a:async', n, a); }; });

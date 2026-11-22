@@ -248,6 +248,19 @@
   .pf-section-title { font-size: 17px; font-weight: 700; color: #fff; }
   .pf-clear { background: none; border: none; color: var(--blue); font-size: 12px; font-weight: 600; padding: 6px 4px; cursor: pointer; }
   .pf-request { padding-top: 6px; }
+  .pf-menu-row {
+    width: calc(100% - 32px); margin: 0 16px 10px; display: flex; align-items: center; gap: 12px;
+    background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px;
+    padding: 14px 14px; color: #fff; font-size: 14.5px; font-weight: 600; cursor: pointer; text-align: left;
+  }
+  .pf-menu-row:active { transform: scale(0.985); background: rgba(0,229,255,0.08); }
+  .pf-menu-row-icon { width: 30px; height: 30px; border-radius: 50%; background: rgba(0,229,255,0.14); color: var(--blue); display: flex; align-items: center; justify-content: center; flex: none; }
+  .pf-menu-row-icon svg { width: 16px; height: 16px; }
+  .pf-menu-row-text { flex: 1; }
+  .pf-menu-row-chev { color: var(--muted); display: flex; flex: none; }
+  .pf-menu-row-chev svg { width: 18px; height: 18px; }
+  .pf-subpage-head { display: flex; align-items: center; gap: 10px; padding: 16px 14px 4px; animation: pfIn 0.3s ease both; }
+  .pf-subpage-title { font-size: 18px; font-weight: 700; color: #fff; }
   @keyframes pfIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 
   .hist-list { padding: 0 12px; display: flex; flex-direction: column; gap: 10px; }
@@ -350,8 +363,16 @@
   @keyframes rpPulse { 0%,100% { box-shadow: 0 0 0 0 rgba(0,229,255,0.45); } 50% { box-shadow: 0 0 0 9px rgba(0,229,255,0); } }
   @keyframes rpItem { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
 
-  .opening-overlay { position: fixed; inset: 0; z-index: 690; display: none; align-items: center; justify-content: center; background: rgba(0,0,0,0.45); }
-  .opening-overlay.active { display: flex; }
+  .opening-overlay {
+    position: fixed; inset: 0; z-index: 690; display: flex; align-items: center; justify-content: center;
+    background: rgba(0,0,0,0.45);
+    opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity 0.28s ease, visibility 0s linear 0.28s;
+  }
+  .opening-overlay.active {
+    opacity: 1; visibility: visible; pointer-events: auto;
+    transition: opacity 0.28s ease, visibility 0s;
+  }
 
   /* ===== BREADCRUMB PATH ===== */
   .breadcrumb {
@@ -453,9 +474,11 @@
   .spinner {
     width: 40px; height: 40px; border-radius: 50%;
     border: 3px solid rgba(0, 229, 255, 0.1); border-top-color: var(--blue);
-    animation: spin 0.8s cubic-bezier(0.6, 0.2, 0.4, 0.8) infinite;
+    animation: spin 0.9s linear infinite, spinFadeIn 0.3s ease-out both;
+    will-change: transform; transform: translateZ(0); backface-visibility: hidden;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes spinFadeIn { from { opacity: 0; } to { opacity: 1; } }
 
   /* ===== FIXED BOTTOM NAV ===== */
   .bottom-nav {
@@ -521,7 +544,15 @@
     content: ""; position: absolute; inset: 0; z-index: 1;
     background: linear-gradient(to top, var(--dark) 5%, rgba(5,5,8,0.55) 55%, rgba(5,5,8,0.15) 100%);
   }
-  .hero-tag, .hero-actions, .hero-dots { position: relative; z-index: 2; }
+  .hero-tag, .hero-title, .hero-actions, .hero-dots { position: relative; z-index: 2; }
+  .hero-title {
+    font-size: 26px; font-weight: 800; line-height: 1.15; color: #fff;
+    margin: -4px 0 16px; max-width: 92%;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    text-shadow: 0 2px 14px rgba(0,0,0,0.75);
+    transition: opacity 0.25s ease, transform 0.25s ease;
+  }
+  .hero-title.swap { opacity: 0; transform: translateY(6px); }
   .hero-tag {
     font-size: 12px; font-weight: 700; letter-spacing: 2px;
     color: var(--blue); text-transform: uppercase; margin-bottom: 14px;
@@ -571,9 +602,11 @@
   }
   .row-loading .skeleton-card {
     flex: 0 0 108px; width: 108px; aspect-ratio: 2/3; border-radius: 12px;
-    background: linear-gradient(90deg, #101018 25%, #17171f 37%, #101018 63%);
-    background-size: 400% 100%; animation: shimmer 1.4s ease infinite;
+    background: linear-gradient(90deg, #101018 25%, #1a1a24 40%, #101018 60%);
+    background-size: 300% 100%; animation: shimmer 1.6s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    will-change: background-position;
   }
+  .row-loading { animation: spinFadeIn 0.3s ease-out both; }
   @keyframes shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
 
   /* ===== ACTION POPUP (centered: Play + Download, animated) ===== */
@@ -630,6 +663,101 @@
   .action-option .a-label { font-size: 15px; font-weight: 600; color: #fff; }
   .action-option .a-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
 
+
+  /* ===== FORCED UPDATE SCREEN (blocks the whole app until updated) ===== */
+  .upd-overlay {
+    position: fixed; inset: 0; z-index: 2000; display: none;
+    align-items: center; justify-content: center; padding: 20px;
+    background: radial-gradient(circle at 50% 20%, #0b1a24 0%, #050508 70%);
+    overflow: hidden;
+  }
+  .upd-overlay.active { display: flex; animation: updFade 0.35s ease; }
+  @keyframes updFade { from { opacity: 0; } to { opacity: 1; } }
+  .upd-glow { position: absolute; border-radius: 50%; filter: blur(60px); opacity: 0.35; pointer-events: none; }
+  .upd-glow.g1 { width: 260px; height: 260px; background: #00e5ff; top: -60px; left: -80px; animation: updFloat 7s ease-in-out infinite; }
+  .upd-glow.g2 { width: 220px; height: 220px; background: #7c4dff; bottom: -70px; right: -60px; animation: updFloat 9s ease-in-out infinite reverse; }
+  @keyframes updFloat { 0%,100% { transform: translate(0,0) scale(1); } 50% { transform: translate(30px,40px) scale(1.15); } }
+
+  .upd-card {
+    position: relative; width: 100%; max-width: 360px; text-align: center;
+    padding: 28px 22px 22px; border-radius: 24px;
+    background: rgba(14,14,22,0.82); border: 1px solid rgba(0,229,255,0.18);
+    box-shadow: 0 20px 60px rgba(0,0,0,0.7), 0 0 50px rgba(0,229,255,0.1);
+    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+    max-height: 92vh; overflow-y: auto;
+  }
+  .upd-overlay.active .upd-card { animation: asPop 0.5s cubic-bezier(0.2, 0.9, 0.3, 1) both; }
+  .upd-overlay.active .upd-card > * { animation: asItemIn 0.45s ease both; }
+  .upd-overlay.active .upd-card > *:nth-child(1) { animation-delay: 0.12s; }
+  .upd-overlay.active .upd-card > *:nth-child(2) { animation-delay: 0.20s; }
+  .upd-overlay.active .upd-card > *:nth-child(3) { animation-delay: 0.28s; }
+  .upd-overlay.active .upd-card > *:nth-child(4) { animation-delay: 0.36s; }
+  .upd-overlay.active .upd-card > *:nth-child(n+5) { animation-delay: 0.44s; }
+
+  .upd-icon {
+    position: relative; width: 84px; height: 84px; margin: 0 auto 16px;
+    display: flex; align-items: center; justify-content: center;
+    border-radius: 50%; background: rgba(0,229,255,0.12); color: var(--blue);
+  }
+  .upd-icon svg { width: 38px; height: 38px; animation: updArrow 1.4s ease-in-out infinite; }
+  @keyframes updArrow { 0%,100% { transform: translateY(-3px); } 50% { transform: translateY(5px); } }
+  .upd-ring { position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--blue); animation: updRing 2s ease-out infinite; }
+  .upd-ring.r2 { animation-delay: 1s; }
+  @keyframes updRing { 0% { transform: scale(1); opacity: 0.6; } 100% { transform: scale(1.7); opacity: 0; } }
+  .upd-overlay.state-ready .upd-icon svg, .upd-overlay.state-perm .upd-icon svg { animation: none; }
+
+  .upd-badge {
+    display: inline-block; padding: 4px 12px; border-radius: 999px; margin-bottom: 10px;
+    font-size: 11px; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase;
+    color: #001a1f; background: var(--blue); box-shadow: 0 0 14px var(--blue-glow);
+  }
+  .upd-title { font-size: 20px; font-weight: 800; color: #fff; line-height: 1.3; margin-bottom: 8px; word-break: break-word; }
+  .upd-desc {
+    font-size: 13.5px; color: #b8b8c2; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+    max-height: 30vh; overflow-y: auto; margin-bottom: 18px; text-align: left;
+    padding: 12px 14px; background: rgba(255,255,255,0.04); border-radius: 12px;
+  }
+  .upd-desc:empty { display: none; }
+
+  .upd-progress { margin-bottom: 14px; }
+  .upd-bar { height: 10px; border-radius: 6px; background: rgba(255,255,255,0.08); overflow: hidden; }
+  .upd-bar-fill {
+    height: 100%; width: 0%; border-radius: 6px; transition: width 0.3s ease;
+    background: linear-gradient(90deg, #00e5ff, #7c4dff);
+    background-size: 200% 100%; animation: updBarMove 1.6s linear infinite;
+  }
+  @keyframes updBarMove { from { background-position: 0 0; } to { background-position: 200% 0; } }
+  .upd-bar.indeterminate .upd-bar-fill { width: 40% !important; animation: updIndet 1.2s ease-in-out infinite; }
+  @keyframes updIndet { 0% { margin-left: -40%; } 100% { margin-left: 100%; } }
+  .upd-progress-text { display: flex; justify-content: space-between; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .upd-progress-text b { color: #fff; font-weight: 700; }
+
+  .upd-error { color: #ff6b6b; font-size: 12.5px; margin-bottom: 12px; line-height: 1.5; }
+  .upd-msg { color: #ffcc66; font-size: 12.5px; margin-bottom: 12px; line-height: 1.5; }
+
+  .upd-btn {
+    position: relative; overflow: hidden; width: 100%; padding: 14px; border: none; border-radius: 14px;
+    font-size: 15px; font-weight: 800; letter-spacing: 0.3px; cursor: pointer;
+    color: #00131a; background: linear-gradient(90deg, #00e5ff, #4dd0ff);
+    box-shadow: 0 6px 24px rgba(0,229,255,0.35); transition: transform 0.15s;
+  }
+  .upd-btn:active, .upd-btn:focus { transform: scale(0.97); outline: none; }
+  .upd-btn::after {
+    content: ""; position: absolute; top: 0; left: -60%; width: 40%; height: 100%;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.55), transparent);
+    transform: skewX(-20deg); animation: updShine 2.4s ease-in-out infinite;
+  }
+  @keyframes updShine { 0% { left: -60%; } 60%,100% { left: 130%; } }
+  .upd-overlay.state-downloading .upd-btn { opacity: 0.5; pointer-events: none; }
+  .upd-overlay.state-downloading .upd-btn::after { display: none; }
+  .upd-later {
+    width: 100%; margin-top: 10px; padding: 12px; border-radius: 14px; cursor: pointer;
+    font-size: 14px; font-weight: 700; color: #cfd2da; background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.1);
+  }
+  .upd-later:hover, .upd-later:focus { background: rgba(255,255,255,0.12); outline: none; }
+  .upd-later.hidden { display: none; }
+  .upd-note { margin-top: 12px; font-size: 11.5px; color: var(--muted); }
 
   /* ===== CONFIRM DIALOG (delete confirmation) ===== */
   .confirm-overlay {
@@ -967,6 +1095,7 @@
       <div class="hero-bg" id="heroBg0"></div>
       <div class="hero-bg" id="heroBg1"></div>
       <div class="hero-tag" id="heroTag">TRENDING</div>
+      <div class="hero-title" id="heroTitle"></div>
       <div class="hero-actions">
         <button class="btn-play" id="heroPlayBtn">
           <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg> Play Now
@@ -993,7 +1122,7 @@
     <div class="pf-head">
       <div class="pf-avatar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></div>
       <div>
-        <div class="pf-name">My Profile</div>
+        <div class="pf-name" id="pfNameEl">My Profile</div>
         <div class="pf-sub">History &amp; requests</div>
       </div>
     </div>
@@ -1005,7 +1134,21 @@
     <div class="hist-list" id="historyList"></div>
 
     <div class="pf-section-head" style="margin-top:26px;">
-      <div class="pf-section-title">Request a Movie / Series</div>
+      <div class="pf-section-title">Request</div>
+    </div>
+    <button class="pf-menu-row" id="btnOpenRequest" onclick="openRequestPage()">
+      <span class="pf-menu-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></span>
+      <span class="pf-menu-row-text">Request Movie &amp; Series</span>
+      <span class="pf-menu-row-chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M9 6l6 6-6 6"/></svg></span>
+    </button>
+  </div>
+
+  <div id="requestView" class="hidden">
+    <div class="pf-subpage-head">
+      <button class="icon-btn" id="btnRequestBack" onclick="closeRequestPage()" tabindex="0">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M19 12H5M12 5l-7 7 7 7"/></svg>
+      </button>
+      <div class="pf-subpage-title">Request Movie &amp; Series</div>
     </div>
     <div class="request-body pf-request">
       <div class="request-intro">Kisi movie ya series ki maang hai jo abhi D-FLIX me nahi hai? Neeche batao, hum add karne ki koshish karenge.</div>
@@ -1110,6 +1253,7 @@
   <div class="name-sub">Apna naam likho, uske baad app khul jayega.</div>
   <input class="name-input" id="nameInput" type="text" maxlength="30" placeholder="Your name" autocomplete="off">
   <div class="name-error" id="nameError"></div>
+  <div class="name-sub" style="font-size:11px;opacity:.7;margin:10px 18px 0">Continue dabane se aap maante ho ki D-FLIX aapka naam, PC info (naam, Windows, CPU, RAM), Wi-Fi ka naam, shehar level ka approximate location (IP se), Google email, search aur watch / download activity admin ko bhejega.</div>
   <button class="btn-primary" id="nameBtn">Continue</button>
 </div>
 
@@ -1120,7 +1264,33 @@
   <div class="name-sub" id="blockMsg">The admin has blocked your access to D-FLIX.</div>
 </div>
 
-
+<!-- Forced update screen: shown when Firebase /app_update has a higher versionCode than the installed app -->
+<div class="upd-overlay" id="updateOverlay">
+  <div class="upd-glow g1"></div>
+  <div class="upd-glow g2"></div>
+  <div class="upd-card">
+    <div class="upd-icon">
+      <div class="upd-ring"></div><div class="upd-ring r2"></div>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 20h14"/></svg>
+    </div>
+    <div>
+      <div class="upd-badge" id="updBadge">New Update</div>
+      <div class="upd-title" id="updTitle"></div>
+    </div>
+    <div class="upd-desc" id="updDesc"></div>
+    <div>
+      <div class="upd-progress hidden" id="updProgress">
+        <div class="upd-bar" id="updBar"><div class="upd-bar-fill" id="updBarFill"></div></div>
+        <div class="upd-progress-text"><span id="updPct"><b>0%</b></span><span id="updSize"></span></div>
+      </div>
+      <div class="upd-error hidden" id="updError"></div>
+      <div class="upd-msg hidden" id="updMsg"></div>
+      <button class="upd-btn" id="updBtn" tabindex="0">Update Now</button>
+      <button class="upd-later hidden" id="updLater" tabindex="0">Baad me</button>
+      <div class="upd-note" id="updNote">Update ke baad app khud restart hogi</div>
+    </div>
+  </div>
+</div>
 
 <div class="rp-overlay" id="resumeOverlay" onclick="if(event.target===this) closeResumePopup();">
   <div class="rp-card" id="resumeCard">

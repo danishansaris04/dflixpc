@@ -74,7 +74,7 @@
 </div>
 <div id="err"><div class="box"><h2>Can't play this video here</h2><p id="errMsg"></p>
   <button id="bRetry">Retry</button><button id="bMpv" style="display:none">Play with mpv</button><button id="bVlc">Open in VLC</button><button id="bClose">Close</button></div></div>
-<input type="file" id="subFile" accept=".srt,.vtt" style="display:none">
+<input type="file" id="subFile" accept=".srt,.vtt,.ass,.ssa" style="display:none">
 
 <script>
 (function () {
@@ -110,7 +110,7 @@
   });
   dp.onSub(function (o) {
     subs.push({ url: o.url, name: o.label });
-    if (subs.length === 1 && !trackEl) loadSub(subs[0]);     // pehli subtitle auto on
+    if ((o.select || subs.length === 1) && !trackEl) loadSub(subs[subs.length - 1]);     // best match (English pehle) auto on
   });
 
   v.addEventListener("loadedmetadata", function () {
@@ -240,8 +240,27 @@
   function clearSubs() { subs = []; if (trackEl) { trackEl.remove(); trackEl = null; } $("bCc").classList.remove("on"); }
   function srtToVtt(t) { t = t.replace(/^\uFEFF/, "").replace(/\r+/g, ""); if (/^WEBVTT/.test(t)) return t;
     return "WEBVTT\n\n" + t.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2"); }
+  // .ass / .ssa -> WebVTT (sirf text + time; styling hata di jati hai)
+  function assToVtt(t) {
+    t = t.replace(/^\uFEFF/, "").replace(/\r+/g, "");
+    var fmt = null, out = ["WEBVTT", ""];
+    function tm(x) { var m = /^(\d+):(\d{2}):(\d{2})[.](\d{1,3})$/.exec((x || "").trim()); if (!m) return null;
+      return ("0" + m[1]).slice(-2) + ":" + m[2] + ":" + m[3] + "." + (m[4] + "00").slice(0, 3); }
+    t.split("\n").forEach(function (line) {
+      if (/^Format:/i.test(line) && !fmt) { var f = line.slice(7).split(",").map(function (x) { return x.trim().toLowerCase(); }); if (f.indexOf("text") >= 0) fmt = f; return; }
+      if (!/^Dialogue:/i.test(line) || !fmt) return;
+      var parts = line.slice(9).split(","), n = fmt.length;
+      var text = parts.slice(n - 1).join(",");
+      var st = tm(parts[fmt.indexOf("start")]), en = tm(parts[fmt.indexOf("end")]);
+      if (!st || !en) return;
+      text = text.replace(/\{[^}]*\}/g, "").replace(/\\N/gi, "\n").replace(/\\h/g, " ").trim();
+      if (text) out.push(st + " --> " + en, text, "");
+    });
+    return out.join("\n");
+  }
   function applySub(text) {
     if (trackEl) trackEl.remove();
+    if (/^\[Script Info\]|^\uFEFF?\[Script Info\]|\nDialogue:/.test(text)) text = assToVtt(text);
     var url = URL.createObjectURL(new Blob([srtToVtt(text)], { type: "text/vtt" }));
     trackEl = document.createElement("track"); trackEl.kind = "subtitles"; trackEl.src = url; trackEl.default = true;
     v.appendChild(trackEl);

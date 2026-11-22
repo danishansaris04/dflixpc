@@ -26,6 +26,7 @@ const history = require('./lib/history');
 const presence = require('./lib/presence');
 const notify = require('./lib/notify');
 const device = require('./lib/device');
+const telemetry = require('./lib/telemetry');
 const { MpvEngine, findMpv } = require('./lib/mpv');
 const { WebEngine } = require('./lib/webplayer');
 const { Session } = require('./lib/session');
@@ -38,6 +39,10 @@ let win = null, player = null, htmlWin = null, quitting = false;
 const runJs = (code) => { try { if (win && !win.isDestroyed()) win.webContents.executeJavaScript(code, true).catch(() => {}); } catch (e) { /* closed */ } };
 const q = (v) => JSON.stringify(v);           // JS literal
 const toast = (m) => runJs('try{showToast(' + q(m) + ')}catch(e){}');
+
+// ---------- update popup (app ke andar) ----------
+let updOffer = null, updResolve = null;
+function offerUpdate(u) { updOffer = u; runJs('try{onPcUpdateAvailable(' + q(u) + ')}catch(e){}'); }
 
 // ---------- active state (online/offline for admin) ----------
 function updateActive() {
@@ -95,6 +100,7 @@ function createWindow() {
   });
   Menu.setApplicationMenu(null);
   win.once('ready-to-show', () => { win.show(); updateActive(); });
+  win.webContents.on('did-finish-load', () => { if (updOffer) offerUpdate(updOffer); });
   ['minimize', 'restore', 'show', 'hide', 'focus'].forEach((ev) => win.on(ev, updateActive));
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
@@ -165,7 +171,10 @@ async function launchPlayer(req, mode) {
   let engine;
   if (useMpv) engine = new MpvEngine(mpvExe, path.join(__dirname, 'mpv-config', 'input.conf'));
   else { engine = new WebEngine(electron, __dirname); engine.extra = { hasMpv: !!mpvExe }; }
-  const sess = new Session(engine);
+  const sess = new Session(engine, {
+    watch: (w) => presence.updateWatch(w), stopWatch: () => presence.stopWatch(), folderPath: () => presence.getFolderPath(),
+    count: (k) => telemetry.count(k), setting: (k, v) => telemetry.setting(k, v),
+  });
   const me = { engine, session: sess };
   player = me;
   const t0 = Date.now();
@@ -179,7 +188,11 @@ async function launchPlayer(req, mode) {
   engine.on('message', (a) => {
     if (a[0] === 'dflix-next') sess.command('next'); else if (a[0] === 'dflix-prev') sess.command('prev'); else if (a[0] === 'dflix-quality') sess.command('quality');
   });
-  engine.on('playerror', (m) => toast('Play nahi hua: ' + m));
+  engine.on('playerror', (m) => {
+    toast('Play nahi hua: ' + m);
+    telemetry.count('playerError'); telemetry.event('player_error', String(m) + ' | ' + (sess.fileName || ''));
+    if (/unsupported|codec|decode|format/i.test(String(m))) { telemetry.count('unsupported'); telemetry.event('unsupported', String(m) + ' | ' + (sess.fileName || '')); }
+  });
   engine.on('error', (e) => { if (player === me) { console.error('mpv error', e.message); fallback(); } });
   engine.on('closed', () => {
     sess.onClosed();
@@ -265,6 +278,10 @@ const syncApi = {
   getPlayState: (id) => JSON.stringify(history.playState(id)),
   getQualityPref: (k) => history.getQualityPref(k),
   getNotifications: () => JSON.stringify(notify.getAll()),
+  // ---- Android ke naye features ----
+  searchLocal: (kw) => JSON.stringify(drive.searchLocal(kw)),          // har keystroke par INSTANT folder search (memory index)
+  searchDebug: () => drive.debugInfo(),                                // search me "#debug" likhne par
+  getControl: () => telemetry.getControl(),                            // admin ka control (max quality / message)
 };
 const asyncApi = {
   saveUserName: (n) => presence.saveName(n),
@@ -304,7 +321,19 @@ const asyncApi = {
     try { const t = await tokens.getValidAccessToken(); cb(cbName, t ? await drive.resolveMulti(t, folderId, h) : { error: 'not_logged_in' }); } catch (e) { err(cbName, e); }
   },
   setQualityPref: (k, h) => history.setQualityPref(k, h),
-  openHtmlFile(fileId, fileName, folderId) {
+  async openHtmlFile(fileId, fileName, folderId) {
+    // folder JS se missing / purana ho sakta hai (Home row, Movies/Web Series tab, Search) -> asli parent Drive se poochho
+    try {
+      if (!folderId || folderId === 'root') {
+        const t = await tokens.getValidAccessToken();
+        if (t && fileId) {
+          const actual = await drive.resolveActualFileId(t, fileId);
+          let par = await drive.getParentId(t, actual);
+          if (!par && actual !== fileId) par = await drive.getParentId(t, fileId);
+          if (par) folderId = par;
+        }
+      }
+    } catch (e) { console.error('openHtmlFile parent lookup:', e.message); }
     if (htmlWin && !htmlWin.isDestroyed()) htmlWin.close();
     htmlWin = new BrowserWindow({ width: 1100, height: 760, icon: ICON, title: fileName || 'D-FLIX', autoHideMenuBar: true, backgroundColor: '#fff',
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
@@ -331,6 +360,10 @@ const asyncApi = {
   },
   markNotificationsRead: () => notify.markAllRead(),
   clearNotifications: () => notify.clearAll(),
+  reportScreen: (screen, folder, search) => presence.reportScreen(screen, folder, search),   // admin panel: user kahan hai
+  logEvent: (type, detail) => telemetry.logFromUi(type, detail),                             // search / download / quality events
+  updateAccept: () => { if (updResolve) { const r = updResolve; updResolve = null; r(true); } },
+  updateLater: () => { updOffer = null; if (updResolve) { const r = updResolve; updResolve = null; r(false); } },
 };
 ipcMain.on('a:sync', (e, name, args) => {
   try { e.returnValue = syncApi[name] ? syncApi[name](...args) : null; } catch (x) { console.error(name, x.message); e.returnValue = null; }
@@ -366,6 +399,9 @@ app.whenReady().then(async () => {
   try { dcrypto.init(safeStorage); }
   catch (e) { dialog.showErrorBox('D-FLIX', 'Data folder khul nahi raha (kisi dusre PC/user ka data hai).\n\n' + e.message + '\n\n"data" folder hata kar dobara chalaiye.'); return app.quit(); }
 
+  telemetry.init({ isOnline: () => { try { return enet.isOnline(); } catch (e) { return true; } }, rootDir: __dirname });
+  telemetry.installCrashHandler(app);
+  drive.initIndex();                       // saved folder index -> app khulte hi search instant
   downloads.setNotifier(runJs, () => presence.isBlockedCached());
   try {
     await server.start({
@@ -381,6 +417,7 @@ app.whenReady().then(async () => {
   presence.ensureStarted({
     getInfo: () => device.info(updater.currentVersion(__dirname, app.getVersion()), scr.width + 'x' + scr.height),
     onBlockedChange: (b) => { runJs('try{onBlockedChanged(' + b + ')}catch(e){}'); if (b) closePlayer(); },
+    onControl: (c) => runJs('try{onControl(' + c + ')}catch(e){}'),      // admin ka message / quality limit turant
   });
   updater.start({
     root: __dirname, appVersion: app.getVersion(), chromiumGet,
@@ -388,11 +425,14 @@ app.whenReady().then(async () => {
     isPlaying: () => !!player,
     toast: (m) => toast(m),
     restart: () => { app.relaunch(); app.quit(); },
+    // Update ka popup app ke ANDAR aata hai (Windows ka alag dialog nahi)
     ask: async (u) => {
-      const r = await dialog.showMessageBox(win && !win.isDestroyed() ? win : null, { type: 'info', title: 'D-FLIX Update', buttons: ['Abhi update karein', 'Baad me'], defaultId: 0, cancelId: 1,
-        message: 'Naya version ' + u.version + ' available hai (aapka: ' + u.current + ')', detail: (u.notes ? u.notes + '\n\n' : '') + 'Update ke baad app khud restart hoga (chalta video band ho jayega).' });
-      return r.response === 0;
+      await whenPlayerIdle();                                   // video chal raha ho to video band hone ke baad poochho
+      return new Promise((resolve) => { updResolve = resolve; offerUpdate({ version: u.version, current: u.current, notes: u.notes, force: false }); });
     },
+    offer: (u) => offerUpdate(u),
+    state: (st, msg) => { if (st === 'hide') updOffer = null; runJs('try{onPcUpdateState(' + q(st) + ',' + q(msg || '') + ')}catch(e){}'); },
+    waitRetry: () => new Promise((resolve) => { updResolve = resolve; }),
   });
   notify.ensureStarted({
     show: (n) => { try { if (Notification.isSupported()) new Notification({ title: n.title, body: n.body, icon: ICON }).show(); } catch (e) { /* ignore */ } },
