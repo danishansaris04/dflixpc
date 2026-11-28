@@ -17,7 +17,7 @@ Object.defineProperty(window, 'localStorage', { value: ls, configurable: true })
 
 // ---- Android bridge ----
 const SYNC = ['isLoggedIn', 'getUserName', 'isBlocked', 'isNetworkAvailable', 'getHistory', 'getPlayState', 'getQualityPref', 'getNotifications',
-  'searchLocal', 'searchDebug', 'getControl'];
+  'searchLocal', 'searchDebug', 'getControl', 'getMaintenance', 'isLockedId'];
 const ASYNC = ['saveUserName', 'login', 'logout', 'listFiles', 'searchFiles', 'resolvePoster', 'resolveBackdrop', 'savePosterFile',
   'saveCustomPosterFile', 'deletePosterFile', 'openFile', 'openFileEx', 'removeHistory', 'clearHistory', 'clearPlayState', 'getFolderChain',
   'resolveMulti', 'setQualityPref', 'openHtmlFile', 'downloadFile', 'cancelDownload', 'pauseDownload', 'deleteDownloadedFile',

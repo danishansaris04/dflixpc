@@ -24,6 +24,8 @@ const streamcache = require('./lib/streamcache');
 const tmdb = require('./lib/tmdb');
 const history = require('./lib/history');
 const presence = require('./lib/presence');
+const locks = require('./lib/locks');
+const maintenance = require('./lib/maintenance');
 const notify = require('./lib/notify');
 const device = require('./lib/device');
 const telemetry = require('./lib/telemetry');
@@ -165,6 +167,7 @@ function vlcDirs() { return mpvDirs().map((d) => path.join(path.dirname(d), 'vlc
 // mode: 'web' (default - D-FLIX ka apna player UI) ya 'mpv' (sab formats ke liye, "Play with mpv" button se)
 async function launchPlayer(req, mode) {
   if (presence.isBlockedCached()) { toast('Admin ne aapko block kiya hai'); return; }
+  if (maintenance.isOn()) { toast('D-FLIX abhi maintenance me hai'); return; }
   closePlayer();
   const mpvExe = findMpv(mpvDirs());
   const useMpv = mode === 'mpv' && !!mpvExe;
@@ -178,7 +181,28 @@ async function launchPlayer(req, mode) {
   const me = { engine, session: sess };
   player = me;
   const t0 = Date.now();
-  engine.on('tick', (p, d) => sess.onTick(p, d));
+  // "Starting in ~Ns": video ka pehla frame aane tak (streamcache ki asli download speed se). Sirf apne player me.
+  let cdTimer = null, cdEnd = 0, cdLast = '';
+  const cdStop = () => { if (cdTimer) { clearInterval(cdTimer); cdTimer = null; } if (cdLast && typeof engine.count === 'function') engine.count(''); cdLast = ''; };
+  if (typeof engine.count === 'function') {
+    cdTimer = setInterval(() => {
+      if (player !== me) return cdStop();
+      const est = streamcache.estimateStartSeconds();
+      const now = Date.now();
+      let txt;
+      if (est < 0) txt = 'Connecting...';
+      else {
+        const target = now + est * 1000;
+        if (!cdEnd) cdEnd = target;
+        else if (target < cdEnd) cdEnd -= (cdEnd - target) * 0.3;     // estimate behtar hua -> neeche aata hai
+        else cdEnd = Math.min(target, cdEnd + 60);                   // kharab hua -> dheere badhta hai, kabhi jump nahi
+        const left = (cdEnd - now) / 1000;
+        txt = left <= 0.05 ? 'Almost ready...' : 'Starting in ~' + (left < 10 ? left.toFixed(1) + 's' : Math.ceil(left) + 's');
+      }
+      if (txt !== cdLast) { cdLast = txt; engine.count(txt); }
+    }, 200);
+  }
+  engine.on('tick', (p, d) => { if (p > 0) cdStop(); sess.onTick(p, d); });
   engine.on('ended', () => sess.onEnded());
   engine.on('command', (c, a) => {
     if (c === 'mpv') switchToMpv(me);
@@ -195,6 +219,7 @@ async function launchPlayer(req, mode) {
   });
   engine.on('error', (e) => { if (player === me) { console.error('mpv error', e.message); fallback(); } });
   engine.on('closed', () => {
+    cdStop();
     sess.onClosed();
     if (player !== me) return;
     if (engine instanceof MpvEngine && !engine.everReady && Date.now() - t0 < 10000 && !quitting) return fallback();
@@ -282,13 +307,15 @@ const syncApi = {
   searchLocal: (kw) => JSON.stringify(drive.searchLocal(kw)),          // har keystroke par INSTANT folder search (memory index)
   searchDebug: () => drive.debugInfo(),                                // search me "#debug" likhne par
   getControl: () => telemetry.getControl(),                            // admin ka control (max quality / message)
+  getMaintenance: () => maintenance.getJson(),                         // admin maintenance mode ({} = band)
+  isLockedId: (id) => locks.isDirectLocked(id),                        // admin lock: ye file / folder is PC ke liye locked hai?
 };
 const asyncApi = {
   saveUserName: (n) => presence.saveName(n),
   login: () => shell.openExternal(tokens.authUrl()),
   logout: () => { tokens.logout(); drive.invalidateFolderCache(); },
   async listFiles(folderId, cbName) {
-    try { const t = await tokens.getValidAccessToken(); cb(cbName, t ? await drive.listFiles(t, folderId) : { error: 'not_logged_in' }); } catch (e) { err(cbName, e); }
+    try { const t = await tokens.getValidAccessToken(); cb(cbName, t ? await drive.listFiles(t, folderId, true) : { error: 'not_logged_in' }); } catch (e) { err(cbName, e); }
   },
   async searchFiles(kw, cbName) {
     try { const t = await tokens.getValidAccessToken(); cb(cbName, t ? await drive.searchFiles(t, kw) : { error: 'not_logged_in' }); } catch (e) { err(cbName, e); }
@@ -318,7 +345,12 @@ const asyncApi = {
     } catch (e) { err(cbName, e); }
   },
   async resolveMulti(folderId, h, cbName) {
-    try { const t = await tokens.getValidAccessToken(); cb(cbName, t ? await drive.resolveMulti(t, folderId, h) : { error: 'not_logged_in' }); } catch (e) { err(cbName, e); }
+    try {
+      const t = await tokens.getValidAccessToken();
+      if (!t) return cb(cbName, { error: 'not_logged_in' });
+      if (locks.any() && await locks.isLocked(t, folderId, drive.LOCKED_ROOT_FOLDER_ID)) return cb(cbName, { error: 'locked' });
+      cb(cbName, await drive.resolveMulti(t, folderId, h));
+    } catch (e) { err(cbName, e); }
   },
   setQualityPref: (k, h) => history.setQualityPref(k, h),
   async openHtmlFile(fileId, fileName, folderId) {
@@ -397,12 +429,17 @@ tmdb.setChromiumGet(chromiumGet);
 
 app.whenReady().then(async () => {
   try { dcrypto.init(safeStorage); }
-  catch (e) { dialog.showErrorBox('D-FLIX', 'Data folder khul nahi raha (kisi dusre PC/user ka data hai).\n\n' + e.message + '\n\n"data" folder hata kar dobara chalaiye.'); return app.quit(); }
+  catch (e) { dialog.showErrorBox('D-FLIX', 'Data folder khul nahi raha.\n\n' + e.message + '\n\n"data" folder hata kar dobara chalaiye.'); return app.quit(); }
+  const resetNote = dcrypto.takeResetNote();
+  if (resetNote) setTimeout(() => toast(resetNote), 4000);
+  // ADMIN LOCKS + MAINTENANCE (live Firebase) - Android ke LockManager / MaintenanceManager
+  locks.start({ onChange: () => runJs('try{onLocksChanged()}catch(e){}'), getMeta: drive.getMeta });
+  maintenance.start(() => { runJs('try{onMaintenanceChanged()}catch(e){}'); if (maintenance.isOn()) closePlayer(); });
 
   telemetry.init({ isOnline: () => { try { return enet.isOnline(); } catch (e) { return true; } }, rootDir: __dirname });
   telemetry.installCrashHandler(app);
   drive.initIndex();                       // saved folder index -> app khulte hi search instant
-  downloads.setNotifier(runJs, () => presence.isBlockedCached());
+  downloads.setNotifier(runJs, () => presence.isBlockedCached() || maintenance.isOn());
   try {
     await server.start({
       ok() { runJs('onLoginComplete(true);'); if (win) { win.show(); win.focus(); } drive.warmFolderCache(null); tokens.getValidAccessToken().then(drive.warmFolderCache); presence.syncNow(); },

@@ -42,6 +42,58 @@ var customPosterMap = {}; // encodedKey(name) -> image URL
 // admin.html has the exact same function, so the key always matches on
 // both sides.
 
+// ---------- Maintenance mode (admin) ----------
+var maintOverlay = document.getElementById("maintOverlay");
+var maintTimer = null;
+function maintShowBox(boxId, valId, txt) {
+  var b = document.getElementById(boxId);
+  b.style.display = txt ? "" : "none";
+  document.getElementById(valId).textContent = txt || "";
+}
+function applyMaintenance() {
+  var m = {};
+  try { m = JSON.parse(Android.getMaintenance() || "{}"); } catch (e) { m = {}; }
+  var on = m && m.on === true;
+  maintOverlay.classList.toggle("active", on);
+  clearInterval(maintTimer);
+  if (!on) return;
+  document.getElementById("maintTitle").textContent = m.title || "Under maintenance";
+  document.getElementById("maintMsg").textContent = m.message || "D-FLIX is being improved. Please check back soon.";
+  maintShowBox("maintReasonBox", "maintReason", m.reason || "");
+  maintShowBox("maintEtaBox", "maintEta", m.eta || (m.until ? new Date(m.until).toLocaleString() : ""));
+  document.getElementById("maintContact").textContent = m.contact || "";
+  var cd = document.getElementById("maintCd");
+  function tick() {
+    if (!m.until) { cd.textContent = ""; return; }
+    var s = Math.max(0, Math.floor((m.until - Date.now()) / 1000));
+    var h = Math.floor(s / 3600), mi = Math.floor((s % 3600) / 60), se = s % 60;
+    cd.textContent = s > 0 ? (h ? h + "h " : "") + mi + "m " + se + "s" : "Almost ready - please check again";
+  }
+  tick(); maintTimer = setInterval(tick, 1000);
+}
+function onMaintenanceChanged() { applyMaintenance(); }
+document.getElementById("maintRetry").addEventListener("click", applyMaintenance);
+window.addEventListener("load", applyMaintenance);
+document.addEventListener("visibilitychange", function () { if (!document.hidden) applyMaintenance(); });
+
+// ==========================================================================
+// ADMIN LOCKS (see LockManager.java) - the app decides with Android.isLockedId(id);
+// the real enforcement is in Java (listing, search, /stream/, downloads), this is the UI part.
+// ==========================================================================
+function isLk(id) { try { return !!Android.isLockedId(id); } catch (e) { return false; } }
+function lockedToast() { showToast("\uD83D\uDD12 Locked by admin - ask the admin for access"); }
+function guardLock(id) { if (id && isLk(id)) { lockedToast(); return true; } return false; }
+
+// Admin changed the locks -> refresh whatever the user is looking at
+function onLocksChanged() {
+  try {
+    if (viewMode === "browse" && currentFolderId) { loadFolder(currentFolderId, ""); }
+    else if (viewMode === "home") { goHome(true); }
+    else if (viewMode === "movies") { goMovies(); }
+    else if (viewMode === "webseries") { goWebSeries(); }
+  } catch (e) { }
+}
+
 // ==========================================================================
 // PC: VIDEO (PLAYER) CHALTE WAQT POSTER / BACKDROP LOAD NAHI HOTE
 // Player khulte hi main process <html> par "dflix-paused" class lagata hai. Us waqt har poster/backdrop
@@ -1262,6 +1314,7 @@ function requestHeroPoster(fileName, idx) {
 // ==========================================================================
 
 function enterBrowseFolder(id, name, prefetched) {
+  if (guardLock(id)) return;
   viewMode = "browse";
   appRoot.classList.add("browse-mode", "drive-browse");
   folderStack.push({ id: id, name: name });
@@ -1491,7 +1544,8 @@ function buildCardHtml(f) {
   posterUidSeq++;
   var uid = "poster_u" + posterUidSeq;
 
-  var html = '<div class="grid-card' + (isFolder ? " folder-card" : "") + '" '
+  var lockedItem = !!f.locked || isLk(f.id);
+  var html = '<div class="grid-card' + (isFolder ? " folder-card" : "") + (lockedItem ? " locked" : "") + '" '
     + 'data-id="' + f.id + '" data-name="' + escapeHtml(f.name) + '" data-folder="' + isFolder + '" '
     + 'tabindex="0">';
 
@@ -1507,6 +1561,7 @@ function buildCardHtml(f) {
     html += '<div class="no-poster"><div class="gi">' + getFileIcon(f.name) + '</div></div>';
   }
 
+  if (lockedItem) html += '<div class="lock-badge">\uD83D\uDD12</div>';
   html += '<div class="grid-name">' + escapeHtml(f.name) + '</div>';
   html += '</div>';
   return html;
@@ -1520,6 +1575,7 @@ function attachCardHandlers(container, isSearchContext) {
       var name = item.getAttribute("data-name");
       var isFolder = item.getAttribute("data-folder") === "true";
 
+      if (guardLock(id)) return;
       if (isSearchContext) closeSearch();
       if (isFolder) {
         // Folder: no popup - open it directly (movie / episode folders with 1080p/720p/480p show a quality picker)
@@ -1539,6 +1595,10 @@ function renderGrid(data, container, isSearch) {
   if (data && data.error) {
     if (data.error === "not_logged_in") {
       showLogin();
+      return;
+    }
+    if (data.error === "locked") {
+      showStateScreen(container, "\uD83D\uDD12", "Locked", "This folder is locked by the admin.");
       return;
     }
     showStateScreen(container, "\u26A0\uFE0F", "Something went wrong", escapeHtml(data.error));
@@ -1898,6 +1958,7 @@ function formatBytes(bytes) {
 }
 
 function openActionSheet(id, name, isFolder) {
+  if (guardLock(id)) return;
   actionSheetTitle.textContent = name;
 
   var playIcon = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
@@ -2144,6 +2205,7 @@ function performDelete(id, name) {
 }
 
 function startFileDownload(fileId, fileName) {
+  if (guardLock(fileId)) return;
   logEv("download", fileName);
   upsertDownloadEntry({
     id: fileId, name: fileName, isFolder: false,
@@ -2174,6 +2236,7 @@ function downloadCurrentFolder() {
 }
 
 function startFolderDownload(folderId, folderName) {
+  if (guardLock(folderId)) return;
   smartFolderDownload(folderId, folderName);
 }
 
@@ -3131,6 +3194,7 @@ function looksLikeEpisode(name) {
 }
 
 function playVideo(id, name, parentHint) {
+  if (guardLock(id)) return;
   showOpening(true);
   resolveFolderInfo(id, parentHint, function (info) {
     // folder couldn't be read / isn't a known series folder: a name like "S01E04" or "Episode 4" still counts
@@ -3503,6 +3567,7 @@ function resolveMultiJs(folderId, preferH, cb) {
 
 // Clicking any folder: if it holds quality folders -> picker, else open normally (list is reused, no 2nd fetch)
 function openFolderSmart(id, name, fromSearch) {
+  if (guardLock(id)) return;
   // where the user is browsing right now (no network needed): [My Drive, Web Series, Show] -> parent = Show
   var stackCtx = null;
   try {
@@ -3519,6 +3584,7 @@ function openFolderSmart(id, name, fromSearch) {
     done = true;
     clearTimeout(failTimer);
     showOpening(false);
+    if (data && data.error === "locked") { lockedToast(); return; }
     if (!data || data.error) { enterBrowseFolder(id, name); return; }
     var q = detectQualityFolders(data.files, name);
     if (!q) { enterBrowseFolder(id, name, data); return; }
@@ -3639,7 +3705,7 @@ function showWatchDownloadChoice(cfg) {
           } });
       } }
   ];
-  if (cfg.browse) options.push({ icon: "list", label: "Browse files", sub: "Open this folder", onClick: cfg.browse });
+  // (the "Browse files" option was removed on purpose - users can no longer open the raw movie / episode folder)
   showResumePopup({
     badge: cfg.badge, title: cfg.title, sub: "What do you want to do?",
     pct: resumable && st.dur > 0 ? st.pos / st.dur : null,
@@ -3663,7 +3729,6 @@ function openMultiMoviePicker(id, name, q) {
 function showMovieQuality(id, name, q) {
   showWatchDownloadChoice({
     badge: "MOVIE", title: cleanTitle(name), sub: "Choose quality", stateId: id, qualities: q, downloadId: id,
-    browse: function () { enterBrowseFolder(id, name); },
     prefH: getQualityPref(id),
     onWatchPick: function (h) {
       try { Android.setQualityPref(id, h); } catch (e) { }
@@ -3682,7 +3747,6 @@ function showMovieQuality(id, name, q) {
 function openEpisodePicker(epId, epName, q, seasonId, seriesTitle) {
   showWatchDownloadChoice({
     badge: "WEB SERIES", title: epName, sub: seriesTitle, stateId: epId, qualities: q, downloadId: epId,
-    browse: function () { enterBrowseFolder(epId, epName); },
     prefH: getQualityPref(seasonId),
     onWatchPick: function (h) {
       try { Android.setQualityPref(seasonId, h); } catch (e) { }
