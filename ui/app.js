@@ -42,58 +42,6 @@ var customPosterMap = {}; // encodedKey(name) -> image URL
 // admin.html has the exact same function, so the key always matches on
 // both sides.
 
-// ---------- Maintenance mode (admin) ----------
-var maintOverlay = document.getElementById("maintOverlay");
-var maintTimer = null;
-function maintShowBox(boxId, valId, txt) {
-  var b = document.getElementById(boxId);
-  b.style.display = txt ? "" : "none";
-  document.getElementById(valId).textContent = txt || "";
-}
-function applyMaintenance() {
-  var m = {};
-  try { m = JSON.parse(Android.getMaintenance() || "{}"); } catch (e) { m = {}; }
-  var on = m && m.on === true;
-  maintOverlay.classList.toggle("active", on);
-  clearInterval(maintTimer);
-  if (!on) return;
-  document.getElementById("maintTitle").textContent = m.title || "Under maintenance";
-  document.getElementById("maintMsg").textContent = m.message || "D-FLIX is being improved. Please check back soon.";
-  maintShowBox("maintReasonBox", "maintReason", m.reason || "");
-  maintShowBox("maintEtaBox", "maintEta", m.eta || (m.until ? new Date(m.until).toLocaleString() : ""));
-  document.getElementById("maintContact").textContent = m.contact || "";
-  var cd = document.getElementById("maintCd");
-  function tick() {
-    if (!m.until) { cd.textContent = ""; return; }
-    var s = Math.max(0, Math.floor((m.until - Date.now()) / 1000));
-    var h = Math.floor(s / 3600), mi = Math.floor((s % 3600) / 60), se = s % 60;
-    cd.textContent = s > 0 ? (h ? h + "h " : "") + mi + "m " + se + "s" : "Almost ready - please check again";
-  }
-  tick(); maintTimer = setInterval(tick, 1000);
-}
-function onMaintenanceChanged() { applyMaintenance(); }
-document.getElementById("maintRetry").addEventListener("click", applyMaintenance);
-window.addEventListener("load", applyMaintenance);
-document.addEventListener("visibilitychange", function () { if (!document.hidden) applyMaintenance(); });
-
-// ==========================================================================
-// ADMIN LOCKS (see LockManager.java) - the app decides with Android.isLockedId(id);
-// the real enforcement is in Java (listing, search, /stream/, downloads), this is the UI part.
-// ==========================================================================
-function isLk(id) { try { return !!Android.isLockedId(id); } catch (e) { return false; } }
-function lockedToast() { showToast("\uD83D\uDD12 Locked by admin - ask the admin for access"); }
-function guardLock(id) { if (id && isLk(id)) { lockedToast(); return true; } return false; }
-
-// Admin changed the locks -> refresh whatever the user is looking at
-function onLocksChanged() {
-  try {
-    if (viewMode === "browse" && currentFolderId) { loadFolder(currentFolderId, ""); }
-    else if (viewMode === "home") { goHome(true); }
-    else if (viewMode === "movies") { goMovies(); }
-    else if (viewMode === "webseries") { goWebSeries(); }
-  } catch (e) { }
-}
-
 // ==========================================================================
 // PC: VIDEO (PLAYER) CHALTE WAQT POSTER / BACKDROP LOAD NAHI HOTE
 // Player khulte hi main process <html> par "dflix-paused" class lagata hai. Us waqt har poster/backdrop
@@ -368,9 +316,29 @@ function checkLogin() {
 
   if (isLoggedIn) {
     showMain();
-  } else {
-    showLogin();
+    return;
   }
+  // Not logged in: first try the token the admin made active (Firebase) - no Google login for the user.
+  showLogin();
+  var btn = document.getElementById("loginBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "Login ho raha hai\u2026"; }
+  var st0 = document.getElementById("loginStatus"); if (st0) st0.textContent = "";
+  if (autoLoginBusy) return;
+  autoLoginBusy = true;
+  // PC: login network call hai - jawab callback se aata hai (sendSync network ke liye nahi)
+  setTimeout(function () {
+    try { Android.autoLogin("onAutoLoginResult"); } catch (e) { onAutoLoginResult({ ok: false }); }
+  }, 60);
+}
+
+var autoLoginBusy = false;
+function onAutoLoginResult(r) {
+  autoLoginBusy = false;
+  var btn = document.getElementById("loginBtn");
+  if (btn) { btn.disabled = false; btn.textContent = "Dobara try karo"; }
+  if (r && r.ok === true) { showMain(); return; }
+  var st = document.getElementById("loginStatus");
+  if (st) st.textContent = "Abhi login nahi mil raha. Internet check karo ya thodi der baad try karo.";
 }
 
 function showLogin() {
@@ -438,11 +406,47 @@ window.addEventListener("load", checkBlockedLocal);
 document.addEventListener("visibilitychange", function () { if (!document.hidden) checkBlockedLocal(); });
 setInterval(checkBlockedLocal, 5000);
 
+// ---------- Maintenance mode (admin) ----------
+var maintOverlay = document.getElementById("maintOverlay");
+var maintTimer = null;
+function maintShowBox(boxId, valId, txt) {
+  var b = document.getElementById(boxId);
+  b.style.display = txt ? "" : "none";
+  document.getElementById(valId).textContent = txt || "";
+}
+function applyMaintenance() {
+  var m = {};
+  try { m = JSON.parse(Android.getMaintenance() || "{}"); } catch (e) { m = {}; }
+  var on = m && m.on === true;
+  maintOverlay.classList.toggle("active", on);
+  clearInterval(maintTimer);
+  if (!on) return;
+  document.getElementById("maintTitle").textContent = m.title || "Under maintenance";
+  document.getElementById("maintMsg").textContent = m.message || "D-FLIX is being improved. Please check back soon.";
+  maintShowBox("maintReasonBox", "maintReason", m.reason || "");
+  maintShowBox("maintEtaBox", "maintEta", m.eta || (m.until ? new Date(m.until).toLocaleString() : ""));
+  document.getElementById("maintContact").textContent = m.contact || "";
+  var cd = document.getElementById("maintCd");
+  function tick() {
+    if (!m.until) { cd.textContent = ""; return; }
+    var s = Math.max(0, Math.floor((m.until - Date.now()) / 1000));
+    var h = Math.floor(s / 3600), mi = Math.floor((s % 3600) / 60), se = s % 60;
+    cd.textContent = s > 0 ? (h ? h + "h " : "") + mi + "m " + se + "s" : "Almost ready - please check again";
+  }
+  tick(); maintTimer = setInterval(tick, 1000);
+}
+function onMaintenanceChanged() { applyMaintenance(); }
+document.getElementById("maintRetry").addEventListener("click", applyMaintenance);
+window.addEventListener("load", applyMaintenance);
+document.addEventListener("visibilitychange", function () { if (!document.hidden) applyMaintenance(); });
+
 // ---------- Login ----------
-loginBtn.addEventListener("click", function () {
-  loginStatus.textContent = "Opening Google login...";
-  Android.login();
-});
+// No Google login screen any more: the phone logs in by itself with the token the admin made active
+// (Firebase, see DriveAuthSync). This button (and a 20 s timer) only asks again.
+loginBtn.addEventListener("click", function () { checkLogin(); });
+setInterval(function () {
+  if (!document.hidden && loginScreen && !loginScreen.classList.contains("hidden")) checkLogin();
+}, 20000);
 
 function onLoginComplete(success) {
   if (success) {
@@ -465,6 +469,7 @@ function goHome(force) {
   downloadsViewEl.classList.add("hidden");
   profileViewEl.classList.add("hidden");
   requestViewEl.classList.add("hidden");
+  settingsViewEl.classList.add("hidden");
   browseReturnToProfile = false;
   loadHomeRows(!!force);
 }
@@ -535,6 +540,7 @@ function goMovies() {
   downloadsViewEl.classList.add("hidden");
   profileViewEl.classList.add("hidden");
   requestViewEl.classList.add("hidden");
+  settingsViewEl.classList.add("hidden");
   browseReturnToProfile = false;
   contentEl.classList.remove("hidden");
   loadCategoryFolders(["Bollywood", "Hollywood", "Fast and Furious", "Mission Impossible",], "Movie", true, MOVIE_TAB_EXTRA_PATHS);
@@ -550,6 +556,7 @@ function goWebSeries() {
   downloadsViewEl.classList.add("hidden");
   profileViewEl.classList.add("hidden");
   requestViewEl.classList.add("hidden");
+  settingsViewEl.classList.add("hidden");
   browseReturnToProfile = false;
   contentEl.classList.remove("hidden");
   loadCategoryFolders(["Web Series"], "Web Series", false);
@@ -892,7 +899,7 @@ function handleBackPress() {
     closeResumePopup();
     return true;
   }
-  if (viewMode === "request") {
+  if (viewMode === "request" || viewMode === "settings") {
     goProfile();
     return true;
   }
@@ -1320,6 +1327,7 @@ function enterBrowseFolder(id, name, prefetched) {
   folderStack.push({ id: id, name: name });
   profileViewEl.classList.add("hidden");
   requestViewEl.classList.add("hidden");
+  settingsViewEl.classList.add("hidden");
   homeViewEl.classList.add("hidden");
   contentEl.classList.remove("hidden");
   loadFolder(id, name, prefetched);
@@ -1642,6 +1650,24 @@ function showToast(msg) {
   toastEl.textContent = msg;
   toastEl.classList.add("show");
   setTimeout(function () { toastEl.classList.remove("show"); }, 2500);
+}
+
+// ==========================================================================
+// ADMIN LOCKS (see LockManager.java) - the app decides with Android.isLockedId(id);
+// the real enforcement is in Java (listing, search, /stream/, downloads), this is the UI part.
+// ==========================================================================
+function isLk(id) { try { return !!Android.isLockedId(id); } catch (e) { return false; } }
+function lockedToast() { showToast("\uD83D\uDD12 Locked by admin - ask the admin for access"); }
+function guardLock(id) { if (id && isLk(id)) { lockedToast(); return true; } return false; }
+
+// Admin changed the locks -> refresh whatever the user is looking at
+function onLocksChanged() {
+  try {
+    if (viewMode === "browse" && currentFolderId) { loadFolder(currentFolderId, ""); }
+    else if (viewMode === "home") { goHome(true); }
+    else if (viewMode === "movies") { goMovies(); }
+    else if (viewMode === "webseries") { goWebSeries(); }
+  } catch (e) { }
 }
 
 // ==========================================================================
@@ -2361,6 +2387,7 @@ function goDownloads() {
   contentEl.classList.add("hidden");
   profileViewEl.classList.add("hidden");
   requestViewEl.classList.add("hidden");
+  settingsViewEl.classList.add("hidden");
   browseReturnToProfile = false;
   downloadsViewEl.classList.remove("hidden");
   renderDownloadsList();
@@ -2979,6 +3006,7 @@ updLater.addEventListener("click", function () {
 
 var profileViewEl = document.getElementById("profileView");
 var requestViewEl = document.getElementById("requestView");
+var settingsViewEl = document.getElementById("settingsView");
 var pfNameEl = document.getElementById("pfNameEl");
 var historyListEl = document.getElementById("historyList");
 var navProfile = document.getElementById("navProfile");
@@ -3007,11 +3035,28 @@ function goProfile() {
   contentEl.classList.add("hidden");
   downloadsViewEl.classList.add("hidden");
   requestViewEl.classList.add("hidden");
+  settingsViewEl.classList.add("hidden");
   profileViewEl.classList.remove("hidden");
   renderHistory();
   renderProfileName();
   try { window.scrollTo(0, 0); } catch (e) { }
 }
+
+// ---------- Family Mode (Profile > Settings) - ON by default ----------
+function renderFamilyMode() {
+  var on = true;
+  try { on = Android.getFamilyMode() !== false; } catch (e) { }
+  var sw = document.getElementById("fmSwitch");
+  if (sw) sw.classList.toggle("on", on);
+}
+
+function toggleFamilyMode() {
+  var on = true;
+  try { on = Android.getFamilyMode() !== false; } catch (e) { }
+  try { Android.setFamilyMode(!on); } catch (e) { }
+  renderFamilyMode();
+}
+
 
 // Shows the signed-in user's own name (entered on first launch) instead of
 // a generic "My Profile" label.
@@ -3030,6 +3075,19 @@ function openRequestPage() {
 }
 
 function closeRequestPage() {
+  goProfile();
+}
+
+// ---------- Settings page (opened from Profile) ----------
+function openSettingsPage() {
+  viewMode = "settings";
+  profileViewEl.classList.add("hidden");
+  settingsViewEl.classList.remove("hidden");
+  renderFamilyMode();
+  try { window.scrollTo(0, 0); } catch (e) { }
+}
+
+function closeSettingsPage() {
   goProfile();
 }
 
@@ -3987,6 +4045,7 @@ function adminScreenState() {
     else if (viewMode === "downloads") { screen = "Downloads"; folder = "Downloads"; }
     else if (viewMode === "profile") { screen = "Profile"; }
     else if (viewMode === "request") { screen = "Request a movie"; }
+    else if (viewMode === "settings") { screen = "Settings"; }
     else { screen = String(viewMode || ""); }
     if (searching) {
       screen = "Search";

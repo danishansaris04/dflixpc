@@ -248,6 +248,10 @@
   .pf-section-title { font-size: 17px; font-weight: 700; color: #fff; }
   .pf-clear { background: none; border: none; color: var(--blue); font-size: 12px; font-weight: 600; padding: 6px 4px; cursor: pointer; }
   .pf-request { padding-top: 6px; }
+  .fm-switch { width: 44px; height: 24px; border-radius: 12px; background: rgba(255,255,255,0.22); position: relative; flex: none; transition: background .2s; }
+  .fm-knob { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform .2s; }
+  .fm-switch.on { background: var(--blue); }
+  .fm-switch.on .fm-knob { transform: translateX(20px); }
   .pf-menu-row {
     width: calc(100% - 32px); margin: 0 16px 10px; display: flex; align-items: center; gap: 12px;
     background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px;
@@ -412,6 +416,12 @@
     border-color: rgba(255, 255, 255, 0.2); 
   }
   .grid-card:active { transform: scale(0.97); }
+  .grid-card.locked .no-poster, .grid-card.locked .thumb { filter: blur(3px) brightness(0.4); }
+  .grid-card .lock-badge {
+    position: absolute; left: 0; right: 0; top: 0; bottom: 28px; z-index: 3;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 30px; pointer-events: none; text-shadow: 0 2px 10px rgba(0,0,0,0.9);
+  }
   
   .grid-card .thumb {
     width: 100%; aspect-ratio: 2/3;
@@ -425,12 +435,6 @@
     display: flex; flex-direction: column;
     align-items: center; justify-content: center;
     gap: 8px;
-  }
-  .grid-card.locked .no-poster, .grid-card.locked .thumb { filter: blur(3px) brightness(0.4); }
-  .grid-card .lock-badge {
-    position: absolute; left: 0; right: 0; top: 0; bottom: 28px; z-index: 3;
-    display: flex; align-items: center; justify-content: center;
-    font-size: 30px; pointer-events: none; text-shadow: 0 2px 10px rgba(0,0,0,0.9);
   }
   .grid-card.folder-card .no-poster {
     background: linear-gradient(145deg, #091322, #020205);
@@ -1036,12 +1040,6 @@
   }
   .name-input:focus { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-glow); }
   .name-error { min-height: 18px; font-size: 13px; color: #ff6b6b; }
-  .block-icon {
-    width: 84px; height: 84px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
-    background: rgba(255,59,59,0.12); border: 2px solid rgba(255,59,59,0.5); color: #ff4d4d;
-  }
-  .block-icon svg { width: 42px; height: 42px; }
-  .block-title { font-size: 22px; font-weight: 700; color: #ff6b6b; }
   .maint-overlay { z-index: 2200; overflow-y: auto; justify-content: flex-start; padding-top: 12vh; }
   .maint-icon { font-size: 54px; filter: drop-shadow(0 6px 18px rgba(255,170,0,0.45)); }
   .maint-title { font-size: 23px; font-weight: 800; color: #ffb74d; max-width: 320px; }
@@ -1050,6 +1048,12 @@
   .maint-cd { margin-top: 6px; font-size: 22px; font-weight: 800; color: #ffb74d; font-variant-numeric: tabular-nums; }
   .maint-contact { font-size: 13px; color: var(--muted); max-width: 320px; }
   .maint-retry { margin-top: 6px; padding: 12px 26px; border: 0; border-radius: 99px; font-size: 15px; font-weight: 700; color: #1a1000; background: linear-gradient(135deg,#ffb74d,#ff8a3c); }
+  .block-icon {
+    width: 84px; height: 84px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+    background: rgba(255,59,59,0.12); border: 2px solid rgba(255,59,59,0.5); color: #ff4d4d;
+  }
+  .block-icon svg { width: 42px; height: 42px; }
+  .block-title { font-size: 22px; font-weight: 700; color: #ff6b6b; }
 </style>
 </head>
 <body>
@@ -1074,8 +1078,8 @@
 
 <div class="login-screen" id="loginScreen">
   <div class="logo" tabindex="-1">D<span>FLIX</span></div>
-  <div class="tagline">Login with your Google Drive account so you can watch your movies and shows.</div>
-  <button class="btn-primary" id="loginBtn">Login</button>
+  <div class="tagline">Abhi login available nahi hai. Admin ne abhi account set nahi kiya ya internet nahi hai - thodi der baad dobara try karo.</div>
+  <button class="btn-primary" id="loginBtn">Dobara try karo</button>
   <div class="login-status" id="loginStatus"></div>
 </div>
 
@@ -1148,12 +1152,35 @@
     <div class="hist-list" id="historyList"></div>
 
     <div class="pf-section-head" style="margin-top:26px;">
+      <div class="pf-section-title">Settings</div>
+    </div>
+    <button class="pf-menu-row" id="btnOpenSettings" onclick="openSettingsPage()">
+      <span class="pf-menu-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></span>
+      <span class="pf-menu-row-text">Settings</span>
+      <span class="pf-menu-row-chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M9 6l6 6-6 6"/></svg></span>
+    </button>
+
+    <div class="pf-section-head" style="margin-top:26px;">
       <div class="pf-section-title">Request</div>
     </div>
     <button class="pf-menu-row" id="btnOpenRequest" onclick="openRequestPage()">
       <span class="pf-menu-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></span>
       <span class="pf-menu-row-text">Request Movie &amp; Series</span>
       <span class="pf-menu-row-chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M9 6l6 6-6 6"/></svg></span>
+    </button>
+  </div>
+
+  <div id="settingsView" class="hidden">
+    <div class="pf-subpage-head">
+      <button class="icon-btn" id="btnSettingsBack" onclick="closeSettingsPage()" tabindex="0">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M19 12H5M12 5l-7 7 7 7"/></svg>
+      </button>
+      <div class="pf-subpage-title">Settings</div>
+    </div>
+    <button class="pf-menu-row" id="btnFamilyMode" onclick="toggleFamilyMode()">
+      <span class="pf-menu-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/></svg></span>
+      <span class="pf-menu-row-text">Family Mode<br><span style="font-size:11.5px;font-weight:400;opacity:.65">Adult scenes par black screen, mute aur skip button</span></span>
+      <span class="fm-switch on" id="fmSwitch"><span class="fm-knob"></span></span>
     </button>
   </div>
 
@@ -1278,7 +1305,6 @@
   <div class="name-sub" id="blockMsg">The admin has blocked your access to D-FLIX.</div>
 </div>
 
-<!-- Forced update screen: shown when Firebase /app_update has a higher versionCode than the installed app -->
 <!-- Maintenance screen: shown while the admin has maintenance mode ON -->
 <div class="block-overlay maint-overlay" id="maintOverlay">
   <div class="maint-icon">&#x1F6E0;&#xFE0F;</div>
@@ -1290,6 +1316,7 @@
   <button class="maint-retry" id="maintRetry">Check again</button>
 </div>
 
+<!-- Forced update screen: shown when Firebase /app_update has a higher versionCode than the installed app -->
 <div class="upd-overlay" id="updateOverlay">
   <div class="upd-glow g1"></div>
   <div class="upd-glow g2"></div>

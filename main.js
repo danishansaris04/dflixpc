@@ -24,8 +24,6 @@ const streamcache = require('./lib/streamcache');
 const tmdb = require('./lib/tmdb');
 const history = require('./lib/history');
 const presence = require('./lib/presence');
-const locks = require('./lib/locks');
-const maintenance = require('./lib/maintenance');
 const notify = require('./lib/notify');
 const device = require('./lib/device');
 const telemetry = require('./lib/telemetry');
@@ -34,6 +32,10 @@ const { WebEngine } = require('./lib/webplayer');
 const { Session } = require('./lib/session');
 const vlc = require('./lib/vlc');
 const updater = require('./lib/updater');
+const locks = require('./lib/locks');
+const maintenance = require('./lib/maintenance');
+const adult = require('./lib/adult');
+const driveauth = require('./lib/driveauth');
 
 const ICON = path.join(__dirname, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 let win = null, player = null, htmlWin = null, quitting = false;
@@ -167,7 +169,7 @@ function vlcDirs() { return mpvDirs().map((d) => path.join(path.dirname(d), 'vlc
 // mode: 'web' (default - D-FLIX ka apna player UI) ya 'mpv' (sab formats ke liye, "Play with mpv" button se)
 async function launchPlayer(req, mode) {
   if (presence.isBlockedCached()) { toast('Admin ne aapko block kiya hai'); return; }
-  if (maintenance.isOn()) { toast('D-FLIX abhi maintenance me hai'); return; }
+  if (maintenance.isOn() && !req.local) { toast('D-FLIX maintenance me hai'); return; }
   closePlayer();
   const mpvExe = findMpv(mpvDirs());
   const useMpv = mode === 'mpv' && !!mpvExe;
@@ -181,28 +183,7 @@ async function launchPlayer(req, mode) {
   const me = { engine, session: sess };
   player = me;
   const t0 = Date.now();
-  // "Starting in ~Ns": video ka pehla frame aane tak (streamcache ki asli download speed se). Sirf apne player me.
-  let cdTimer = null, cdEnd = 0, cdLast = '';
-  const cdStop = () => { if (cdTimer) { clearInterval(cdTimer); cdTimer = null; } if (cdLast && typeof engine.count === 'function') engine.count(''); cdLast = ''; };
-  if (typeof engine.count === 'function') {
-    cdTimer = setInterval(() => {
-      if (player !== me) return cdStop();
-      const est = streamcache.estimateStartSeconds();
-      const now = Date.now();
-      let txt;
-      if (est < 0) txt = 'Connecting...';
-      else {
-        const target = now + est * 1000;
-        if (!cdEnd) cdEnd = target;
-        else if (target < cdEnd) cdEnd -= (cdEnd - target) * 0.3;     // estimate behtar hua -> neeche aata hai
-        else cdEnd = Math.min(target, cdEnd + 60);                   // kharab hua -> dheere badhta hai, kabhi jump nahi
-        const left = (cdEnd - now) / 1000;
-        txt = left <= 0.05 ? 'Almost ready...' : 'Starting in ~' + (left < 10 ? left.toFixed(1) + 's' : Math.ceil(left) + 's');
-      }
-      if (txt !== cdLast) { cdLast = txt; engine.count(txt); }
-    }, 200);
-  }
-  engine.on('tick', (p, d) => { if (p > 0) cdStop(); sess.onTick(p, d); });
+  engine.on('tick', (p, d) => sess.onTick(p, d));
   engine.on('ended', () => sess.onEnded());
   engine.on('command', (c, a) => {
     if (c === 'mpv') switchToMpv(me);
@@ -219,7 +200,6 @@ async function launchPlayer(req, mode) {
   });
   engine.on('error', (e) => { if (player === me) { console.error('mpv error', e.message); fallback(); } });
   engine.on('closed', () => {
-    cdStop();
     sess.onClosed();
     if (player !== me) return;
     if (engine instanceof MpvEngine && !engine.everReady && Date.now() - t0 < 10000 && !quitting) return fallback();
@@ -307,16 +287,27 @@ const syncApi = {
   searchLocal: (kw) => JSON.stringify(drive.searchLocal(kw)),          // har keystroke par INSTANT folder search (memory index)
   searchDebug: () => drive.debugInfo(),                                // search me "#debug" likhne par
   getControl: () => telemetry.getControl(),                            // admin ka control (max quality / message)
-  getMaintenance: () => maintenance.getJson(),                         // admin maintenance mode ({} = band)
-  isLockedId: (id) => locks.isDirectLocked(id),                        // admin lock: ye file / folder is PC ke liye locked hai?
+  // ---- naye features ----
+  getMaintenance: () => (maintenance.isOn() ? maintenance.getJson() : '{}'),   // admin maintenance mode ({} = band)
+  isLockedId: (id) => locks.isDirectLocked(id),                                // admin lock (memory lookup)
+  getFamilyMode: () => adult.isFamily(),                                       // Profile > Settings > Family Mode
 };
 const asyncApi = {
   saveUserName: (n) => presence.saveName(n),
   login: () => shell.openExternal(tokens.authUrl()),
   logout: () => { tokens.logout(); drive.invalidateFolderCache(); },
   async listFiles(folderId, cbName) {
+    // forUi=true: locked items lock icon ke saath (hide wale nahi); locked folder => {error:'locked'}
     try { const t = await tokens.getValidAccessToken(); cb(cbName, t ? await drive.listFiles(t, folderId, true) : { error: 'not_logged_in' }); } catch (e) { err(cbName, e); }
   },
+  // Google login screen nahi: PC admin ke active token se khud login hota hai (lib/driveauth.js)
+  async autoLogin(cbName) {
+    let ok = false;
+    try { ok = await driveauth.sync(8000); } catch (e) { ok = false; }
+    if (ok) { drive.warmFolderCache(null); tokens.getValidAccessToken().then((t) => { if (t) drive.warmFolderCache(t); }); presence.syncNow(); }
+    cb(cbName, { ok });
+  },
+  setFamilyMode: (on) => adult.setFamily(on === true || on === 'true'),
   async searchFiles(kw, cbName) {
     try { const t = await tokens.getValidAccessToken(); cb(cbName, t ? await drive.searchFiles(t, kw) : { error: 'not_logged_in' }); } catch (e) { err(cbName, e); }
   },
@@ -348,7 +339,7 @@ const asyncApi = {
     try {
       const t = await tokens.getValidAccessToken();
       if (!t) return cb(cbName, { error: 'not_logged_in' });
-      if (locks.any() && await locks.isLocked(t, folderId, drive.LOCKED_ROOT_FOLDER_ID)) return cb(cbName, { error: 'locked' });
+      if (locks.any() && await locks.isLocked(t, folderId)) return cb(cbName, { error: 'locked' });
       cb(cbName, await drive.resolveMulti(t, folderId, h));
     } catch (e) { err(cbName, e); }
   },
@@ -428,13 +419,9 @@ function chromiumGet(url, timeout) { return new Promise((resolve, reject) => {
 tmdb.setChromiumGet(chromiumGet);
 
 app.whenReady().then(async () => {
-  try { dcrypto.init(safeStorage); }
-  catch (e) { dialog.showErrorBox('D-FLIX', 'Data folder khul nahi raha.\n\n' + e.message + '\n\n"data" folder hata kar dobara chalaiye.'); return app.quit(); }
-  const resetNote = dcrypto.takeResetNote();
-  if (resetNote) setTimeout(() => toast(resetNote), 4000);
-  // ADMIN LOCKS + MAINTENANCE (live Firebase) - Android ke LockManager / MaintenanceManager
-  locks.start({ onChange: () => runJs('try{onLocksChanged()}catch(e){}'), getMeta: drive.getMeta });
-  maintenance.start(() => { runJs('try{onMaintenanceChanged()}catch(e){}'); if (maintenance.isOn()) closePlayer(); });
+  // v6: key portable hai (PC / user se bandhi nahi) - init fail nahi hota; safeStorage sirf purane v5 data ko ek baar migrate karne ke liye
+  try { dcrypto.init(safeStorage); if (dcrypto.initNote()) console.log('[D-FLIX] crypto:', dcrypto.initNote()); }
+  catch (e) { dialog.showErrorBox('D-FLIX', 'Data folder me likh/padh nahi paa raha.\n\n' + e.message); return app.quit(); }
 
   telemetry.init({ isOnline: () => { try { return enet.isOnline(); } catch (e) { return true; } }, rootDir: __dirname });
   telemetry.installCrashHandler(app);
@@ -449,6 +436,11 @@ app.whenReady().then(async () => {
     dialog.showErrorBox('D-FLIX', 'Port ' + server.PORT + ' pehle se kisi aur app ne le rakha hai (D-FLIX ka dusra copy?).\nUse band karke dobara chalaiye.');
     return app.quit();
   }
+  // admin controls window se PEHLE: saved cache turant mil jata hai (offline restart par bhi lock / maintenance lagta hai)
+  locks.start({ onChanged: () => runJs('try{onLocksChanged()}catch(e){}') });
+  maintenance.start({ onChanged: () => { runJs('try{onMaintenanceChanged()}catch(e){}'); if (maintenance.isOn()) closePlayer(); } });
+  adult.start();
+  driveauth.start({ onApplied: () => { drive.invalidateFolderCache(); tokens.getValidAccessToken().then((t) => { if (t) drive.warmFolderCache(t); }); presence.syncNow(); runJs('try{if(window.checkLogin)checkLogin()}catch(e){}'); } });
   createWindow();
   const scr = screen.getPrimaryDisplay().size;
   presence.ensureStarted({

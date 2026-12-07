@@ -30,7 +30,6 @@
   .sp{flex:1}
   #center{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:4;font-size:46px;background:rgba(0,0,0,.55);border-radius:50%;width:96px;height:96px;display:flex;align-items:center;justify-content:center;opacity:0;pointer-events:none;transition:opacity .2s}
   #center.show{opacity:1}
-  #cd{position:fixed;left:0;right:0;top:50%;margin-top:42px;text-align:center;color:#cfd6e4;font:600 14px sans-serif;letter-spacing:.3px;z-index:4;display:none;text-shadow:0 1px 6px #000}
   #spin{position:fixed;left:50%;top:50%;margin:-28px 0 0 -28px;width:56px;height:56px;border:5px solid rgba(255,255,255,.2);border-top-color:#00e5ff;border-radius:50%;animation:sp 1s linear infinite;z-index:4;display:none}
   @keyframes sp{to{transform:rotate(360deg)}}
   #err{position:fixed;inset:0;z-index:8;background:#000d;display:none;align-items:center;justify-content:center;text-align:center;padding:30px}
@@ -45,11 +44,15 @@
   .menu .vlc{color:#ffb74d}
   #osd{position:fixed;top:64px;left:50%;transform:translateX(-50%);z-index:6;background:rgba(0,0,0,.75);padding:8px 16px;border-radius:10px;font-size:15px;opacity:0;transition:opacity .25s;pointer-events:none;max-width:80%;text-align:center}
   #osd.on{opacity:1}
+  #adult{position:fixed;inset:0;z-index:3;background:#000;display:none;align-items:center;justify-content:center;text-align:center;padding:30px;font-size:20px;color:#ddd}
+  #adultSkip{position:fixed;right:28px;top:50%;transform:translateY(-50%);z-index:7;display:none;background:rgba(30,30,30,.86);border:1px solid rgba(255,255,255,.8);border-radius:24px;padding:10px 20px;font-weight:700}
+  #adultSkip:hover{background:rgba(70,70,70,.95)}
 </style>
 </head>
 <body>
 <div id="stage"><video id="v" autoplay></video></div>
-<div id="osd"></div><div id="spin"></div><div id="cd"></div><div id="center">&#9654;</div>
+<div id="adult"></div><button id="adultSkip">Skip &#9197;</button>
+<div id="osd"></div><div id="spin"></div><div id="center">&#9654;</div>
 <div id="top"><button id="bBack" title="Close (Esc)">&#8592; Back</button><div id="title"></div></div>
 <div id="bar">
   <div id="seekrow"><span class="t" id="tc">0:00</span>
@@ -99,8 +102,28 @@
     var p = v.play(); if (p && p.catch) p.catch(function () {});
   });
   dp.onOsd(osd);
-  // video shuru hone tak countdown (sirf video ki download progress se; subtitles ka asar nahi)
-  dp.onCount(function (t) { var e = $("cd"); e.textContent = t || ""; e.style.display = t ? "block" : "none"; });
+  // ---- Family Mode: adult scene me black screen + text + mute + Skip ----
+  var adult = { family: false, segs: [], text: "" }, adultCur = null, adultMuteSaved = null;
+  dp.onAdult(function (a) { adult = a || adult; adultOff(); });
+  function adultOff() {
+    $("adult").style.display = "none"; $("adultSkip").style.display = "none";
+    if (adultMuteSaved !== null) { v.muted = adultMuteSaved; adultMuteSaved = null; }
+    adultCur = null;
+  }
+  function adultCheck() {
+    if (!adult.family || !adult.segs || !adult.segs.length) { if (adultCur) adultOff(); return; }
+    var ms = (v.currentTime || 0) * 1000, hit = null;
+    for (var i = 0; i < adult.segs.length; i++) { var g = adult.segs[i]; if (ms >= g.s * 1000 - 500 && ms < g.e * 1000) { hit = g; break; } }
+    if (!hit) { if (adultCur) adultOff(); return; }
+    if (!adultCur) { $("adult").textContent = adult.text || ""; $("adult").style.display = "flex"; $("adultSkip").style.display = "block"; adultMuteSaved = v.muted; }
+    adultCur = hit; v.muted = true;
+  }
+  setInterval(adultCheck, 120);
+  $("adultSkip").addEventListener("click", function () {
+    var g = adultCur; if (!g) return;
+    adultOff();
+    try { v.currentTime = g.e + 0.5; } catch (e) {}
+  });
   dp.onInfo(function (i) {
     info = i || {};
     if (info.title) { $("title").textContent = info.title; document.title = info.title + " - D-FLIX"; }
@@ -122,7 +145,7 @@
     if (v.__resume && !resumed) { v.currentTime = v.__resume; resumed = true; }
   });
   v.addEventListener("waiting", function () { $("spin").style.display = "block"; });
-  v.addEventListener("playing", function () { $("cd").style.display = "none"; $("spin").style.display = "none"; $("bPlay").innerHTML = "&#9208;"; });
+  v.addEventListener("playing", function () { $("spin").style.display = "none"; $("bPlay").innerHTML = "&#9208;"; });
   v.addEventListener("canplay", function () { $("spin").style.display = "none"; });
   v.addEventListener("pause", function () { $("bPlay").innerHTML = "&#9654;"; });
   v.addEventListener("timeupdate", function () {
