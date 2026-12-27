@@ -17,12 +17,12 @@ Object.defineProperty(window, 'localStorage', { value: ls, configurable: true })
 
 // ---- Android bridge ----
 const SYNC = ['isLoggedIn', 'getUserName', 'isBlocked', 'isNetworkAvailable', 'getHistory', 'getPlayState', 'getQualityPref', 'getNotifications',
-  'searchLocal', 'searchDebug', 'getControl', 'getMaintenance', 'isLockedId', 'getFamilyMode'];
+  'searchLocal', 'searchDebug', 'getControl', 'getMaintenance', 'isLockedId', 'getFamilyMode', 'shareIsOn', 'getAppVersionCode', 'getAppVersionName', 'getDirectDownloads', 'getDownloadName', 'getSettingBool', 'getSettingInt', 'setSettingBool', 'setSettingInt', 'getStorageInfo', 'isTv', 'addDownloadLocation', 'removeDownloadLocation', 'setActiveDownloadLocation', 'getTmdbApiKey', 'shareCopyStart', 'shareCopyStatus', 'shareIncomingStatus'];
 const ASYNC = ['saveUserName', 'login', 'logout', 'listFiles', 'searchFiles', 'resolvePoster', 'resolveBackdrop', 'savePosterFile',
   'saveCustomPosterFile', 'deletePosterFile', 'openFile', 'openFileEx', 'removeHistory', 'clearHistory', 'clearPlayState', 'getFolderChain',
   'resolveMulti', 'setQualityPref', 'openHtmlFile', 'downloadFile', 'cancelDownload', 'pauseDownload', 'deleteDownloadedFile',
   'downloadFolder', 'downloadSelection', 'playLocalFile', 'markNotificationsRead', 'clearNotifications',
-  'reportScreen', 'logEvent', 'updateAccept', 'updateLater', 'autoLogin', 'setFamilyMode'];
+  'reportScreen', 'logEvent', 'updateAccept', 'updateLater', 'autoLogin', 'setFamilyMode', 'openEmbedPlayer', 'setPlayerPrefs', 'storageInfo', 'setDownloadDir', 'addDownloadDir', 'shareStart', 'shareStop', 'shareSetData', 'shareScan', 'shareFetch', 'shareCopyCancel', 'sharePlay', 'tmdbGet', 'pickDownloadFolder', 'openJio'];
 const Android = {};
 SYNC.forEach((n) => { Android[n] = (...a) => ipcRenderer.sendSync('a:sync', n, a); });
 ASYNC.forEach((n) => { Android[n] = (...a) => { ipcRenderer.send('a:async', n, a); }; });

@@ -36,6 +36,7 @@ const locks = require('./lib/locks');
 const maintenance = require('./lib/maintenance');
 const adult = require('./lib/adult');
 const driveauth = require('./lib/driveauth');
+const livetv = require('./lib/livetv');
 
 const ICON = path.join(__dirname, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 let win = null, player = null, htmlWin = null, quitting = false;
@@ -108,7 +109,7 @@ function createWindow() {
   ['minimize', 'restore', 'show', 'hide', 'focus'].forEach((ev) => win.on(ev, updateActive));
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
-  win.on('closed', () => { win = null; });
+  win.on('closed', () => { livetv.close(); win = null; });
   win.loadFile(path.join(__dirname, 'ui', 'index.html'));
 }
 
@@ -167,6 +168,13 @@ function closePlayer() {
 function vlcDirs() { return mpvDirs().map((d) => path.join(path.dirname(d), 'vlc')); }
 
 // mode: 'web' (default - D-FLIX ka apna player UI) ya 'mpv' (sab formats ke liye, "Play with mpv" button se)
+// Profile > Settings ki values player ko
+function playerPrefs() {
+  const n = (k, d) => Number(store.getItem('appsettings', k, d)), b = (k) => store.getItem('appsettings', k, true) === true;
+  const color = { '-5317': '#ffeb3b', '-16718337': '#00e5ff', '-8978685': '#76ff03' }[n('p_sub_color', -1)] || '#fff';
+  return { autoplay: b('p_autoplay'), skip: n('p_skip', 10), speed: n('p_speed', 100) / 100, aspect: n('p_aspect', 0), boost: n('p_boost', 0), ask: b('p_resume'),
+    cue: 'video::cue{font-size:' + (n('p_sub_size', 20) / 13.3).toFixed(2) + 'em;color:' + color + ';background:' + ['transparent', 'rgba(0,0,0,.7)', '#000'][n('p_sub_bg', 1)] + '}' };
+}
 async function launchPlayer(req, mode) {
   if (presence.isBlockedCached()) { toast('Admin ne aapko block kiya hai'); return; }
   if (maintenance.isOn() && !req.local) { toast('D-FLIX maintenance me hai'); return; }
@@ -175,7 +183,7 @@ async function launchPlayer(req, mode) {
   const useMpv = mode === 'mpv' && !!mpvExe;
   let engine;
   if (useMpv) engine = new MpvEngine(mpvExe, path.join(__dirname, 'mpv-config', 'input.conf'));
-  else { engine = new WebEngine(electron, __dirname); engine.extra = { hasMpv: !!mpvExe }; }
+  else { engine = new WebEngine(electron, __dirname); engine.extra = Object.assign({ hasMpv: !!mpvExe }, playerPrefs()); }
   const sess = new Session(engine, {
     watch: (w) => presence.updateWatch(w), stopWatch: () => presence.stopWatch(), folderPath: () => presence.getFolderPath(),
     count: (k) => telemetry.count(k), setting: (k, v) => telemetry.setting(k, v),
@@ -291,8 +299,48 @@ const syncApi = {
   getMaintenance: () => (maintenance.isOn() ? maintenance.getJson() : '{}'),   // admin maintenance mode ({} = band)
   isLockedId: (id) => locks.isDirectLocked(id),                                // admin lock (memory lookup)
   getFamilyMode: () => adult.isFamily(),                                       // Profile > Settings > Family Mode
+  shareIsOn: () => share.isOn(),
+  // ---- Profile > Settings (AppSettings.java) ----
+  getAppVersionName: () => updater.currentVersion(__dirname, app.getVersion()),
+  getAppVersionCode: () => parseInt(String(updater.currentVersion(__dirname, app.getVersion())).replace(/\D/g, ''), 10) || 0,
+  getDirectDownloads: () => '[]',
+  getDownloadName: () => '',
+  isTv: () => false,
+  getTmdbApiKey: () => '',
+  getSettingInt: (k, d) => Number(store.getItem('appsettings', k, d)),
+  getSettingBool: (k, d) => store.getItem('appsettings', k, d) === true,
+  setSettingInt: (k, v) => store.setItem('appsettings', k, Number(v)),
+  setSettingBool: (k, v) => store.setItem('appsettings', k, !!v),
+  getStorageInfo: () => JSON.stringify(downloads.locations([paths.p('cache'), paths.p('posters')])),
+  addDownloadLocation: (p) => downloads.addDir(p),
+  removeDownloadLocation: (p) => downloads.removeDir(p),
+  setActiveDownloadLocation: (p) => downloads.setActive(p),
+  shareCopyStart: (ip, code, job) => share.copyStart(ip, code, job),
+  shareCopyStatus: () => share.copyStatus(),
+  shareIncomingStatus: () => share.incomingStatus(),
 };
+// Online (embed) player: alag sandbox window, popup/redirect ads band
+let embedWin = null;
+const share = require('./lib/share');
+function openEmbed(url, title) {
+  if (!/^https:\/\//i.test(String(url))) return;
+  if (presence.isBlockedCached() || maintenance.isOn()) return;
+  if (embedWin && !embedWin.isDestroyed()) embedWin.destroy();
+  embedWin = new BrowserWindow({ width: 1100, height: 700, icon: ICON, title: String(title || 'D-FLIX'), autoHideMenuBar: true, backgroundColor: '#000000',
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, partition: 'persist:embed' } });
+  const host = new URL(url).host;
+  embedWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  embedWin.webContents.on('will-navigate', (e, to) => { try { if (new URL(to).host !== host) e.preventDefault(); } catch (x) { e.preventDefault(); } });
+  embedWin.webContents.session.setPermissionRequestHandler((wc, p, cb) => cb(p === 'fullscreen'));
+  embedWin.on('page-title-updated', (e) => e.preventDefault());
+  const guard = setInterval(() => { if (embedWin && !embedWin.isDestroyed() && (presence.isBlockedCached() || maintenance.isOn())) embedWin.destroy(); }, 3000);
+  embedWin.on('closed', () => clearInterval(guard));
+  embedWin.loadURL(url).catch(() => {});
+}
+
+const liveBlocked = () => presence.isBlockedCached() || maintenance.isOn();
 const asyncApi = {
+  openJio: () => { if (!liveBlocked()) livetv.open(electron, { icon: ICON, blocked: liveBlocked }); },
   saveUserName: (n) => presence.saveName(n),
   login: () => shell.openExternal(tokens.authUrl()),
   logout: () => { tokens.logout(); drive.invalidateFolderCache(); },
@@ -316,6 +364,28 @@ const asyncApi = {
   savePosterFile: (k, d) => { try { tmdb.savePoster(k, d); } catch (e) { console.error(e.message); } },
   async saveCustomPosterFile(k, url, reqId) { const ok = await tmdb.saveCustomPoster(k, url); runJs('onCustomPosterSaved(' + q(reqId) + ',' + ok + ');'); },
   deletePosterFile: (k) => tmdb.deletePoster(k),
+  async tmdbGet(apiPath, cbName) {
+    if (!/^tmdbCb_\d+$/.test(cbName)) return;
+    const body = await tmdb.getJsonText(apiPath);
+    runJs('window.' + cbName + ' && ' + cbName + '(' + q(body) + ')');
+  },
+  openEmbedPlayer: (url, title) => openEmbed(url, title),
+  async shareStart(cbName) { cb(cbName, await share.start()); },
+  shareStop: () => share.stop(),
+  shareSetData: (json) => share.setData(json),
+  async shareScan(cbName) { cb(cbName, await share.scan()); },
+  async shareFetch(ip, code, cbName) { cb(cbName, await share.fetchList(ip, code)); },
+  shareCopyCancel: () => share.copyCancel(),
+  sharePlay: (ip, code, id, name) => launchPlayer({ fileId: 'peer:' + id, fileName: name, local: true, peerUrl: server.peerUrl(id, share.fileUrl(ip, code, id, name)) }),
+  async pickDownloadFolder() {
+    const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
+    let out = { r: 'CANCEL', msg: '', path: '' };
+    if (!r.canceled && r.filePaths[0]) {
+      const msg = downloads.addDir(r.filePaths[0]);
+      out = { r: msg ? 'ERR' : 'OK', msg, path: r.filePaths[0] };
+    }
+    runJs('try{onDlFolderPicked(' + q(JSON.stringify(out)) + ')}catch(e){}');
+  },
   openFile: (id, name) => launchPlayer({ fileId: id, fileName: name }),
   openFileEx: (id, name, meta) => launchPlayer({ fileId: id, fileName: name, metaJson: meta }),
   removeHistory: (k) => history.remove(k),
@@ -441,6 +511,11 @@ app.whenReady().then(async () => {
   maintenance.start({ onChanged: () => { runJs('try{onMaintenanceChanged()}catch(e){}'); if (maintenance.isOn()) closePlayer(); } });
   adult.start();
   driveauth.start({ onApplied: () => { drive.invalidateFolderCache(); tokens.getValidAccessToken().then((t) => { if (t) drive.warmFolderCache(t); }); presence.syncNow(); runJs('try{if(window.checkLogin)checkLogin()}catch(e){}'); } });
+  // TMDB posters/banner bhi ISP block ke paar: <img> ki request app ke apne server se (cache ke saath)
+  try {
+    electron.session.defaultSession.webRequest.onBeforeRequest({ urls: ['https://image.tmdb.org/t/p/*'] },
+      (d, done) => done({ redirectURL: 'http://127.0.0.1:' + server.PORT + '/tmdbimg/' + d.url.split('/t/p/')[1] }));
+  } catch (e) { console.error('tmdb image redirect', e.message); }
   createWindow();
   const scr = screen.getPrimaryDisplay().size;
   presence.ensureStarted({
