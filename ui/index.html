@@ -3,6 +3,20 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
+<script>
+  /* One APK for phone + Android TV: the app tells us if this is a TV (Android.isTv()).
+     Phone -> nothing below runs, the page is exactly the phone UI.
+     TV    -> class "tv" + 1280px canvas; tv.css / tv.js are added further down. */
+  (function () {
+    var tv = false;
+    try { tv = !!(window.Android && Android.isTv && Android.isTv()); } catch (e) {}
+    window.DFLIX_TV = tv;
+    if (!tv) return;
+    document.documentElement.className += " tv";
+    var m = document.querySelector('meta[name="viewport"]');
+    if (m) m.setAttribute("content", "width=1280, user-scalable=no, viewport-fit=cover");
+  })();
+</script>
 <title>D-FLIX</title>
 <style>
   /* Global Selection Disabled for Native App Feel */
@@ -263,6 +277,25 @@
   .pf-menu-row-text { flex: 1; }
   .pf-menu-row-chev { color: var(--muted); display: flex; flex: none; }
   .pf-menu-row-chev svg { width: 18px; height: 18px; }
+  .set-val { color: var(--blue); font-size: 13px; font-weight: 600; margin-right: 2px; flex: none; max-width: 42%; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .set-sub { font-size: 11.5px; font-weight: 400; opacity: .65; }
+  .set-usage { margin: 0 16px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 6px 14px; }
+  .set-usage-row { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; font-size: 14px; border-bottom: 1px solid rgba(255,255,255,0.06); }
+  .set-usage-row:last-child { border-bottom: none; }
+  .set-usage-row span:last-child { color: var(--blue); font-weight: 600; text-align: right; }
+  .set-usage-loc { font-size: 11.5px; color: var(--muted); padding: 0 0 8px; word-break: break-all; }
+  .set-note { margin-top: 10px; font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+  .set-note.err { color: #ff6b6b; }
+  .loc-row { width: 100%; margin: 0 0 10px; }
+  .about-card { margin: 4px 16px 0; text-align: center; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 26px 18px; }
+  .about-name { font-size: 28px; font-weight: 800; color: var(--blue); letter-spacing: 1px; }
+  .about-ver { margin-top: 4px; font-size: 13px; color: var(--muted); }
+  .about-text { margin-top: 14px; font-size: 13.5px; line-height: 1.5; opacity: .85; }
+  .policy-body { margin: 0 16px 24px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 6px 16px 16px; }
+  .policy-body h3 { font-size: 15px; font-weight: 700; color: var(--blue); margin: 16px 0 6px; }
+  .policy-body p { font-size: 13.5px; line-height: 1.55; opacity: .88; margin: 0 0 6px; }
+  .loc-badge { font-size: 10.5px; font-weight: 700; color: #000; background: var(--blue); border-radius: 8px; padding: 2px 7px; margin-left: 6px; }
+  .loc-del { flex: none; background: rgba(255,80,80,0.15); color: #ff6b6b; border: none; border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 700; cursor: pointer; }
   .pf-subpage-head { display: flex; align-items: center; gap: 10px; padding: 16px 14px 4px; animation: pfIn 0.3s ease both; }
   .pf-subpage-title { font-size: 18px; font-weight: 700; color: #fff; }
   @keyframes pfIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
@@ -481,11 +514,23 @@
   .state-screen .msg { color: var(--muted); font-size: 14px; line-height: 1.6; max-width: 80%; }
   .state-screen .title { font-size: 18px; font-weight: 600; color: #fff; }
 
+  /* dual ring: cyan outside, violet inside turning the other way */
   .spinner {
-    width: 40px; height: 40px; border-radius: 50%;
-    border: 3px solid rgba(0, 229, 255, 0.1); border-top-color: var(--blue);
-    animation: spin 0.9s linear infinite, spinFadeIn 0.3s ease-out both;
-    will-change: transform; transform: translateZ(0); backface-visibility: hidden;
+    position: relative; width: 52px; height: 52px; border-radius: 50%;
+    animation: spinFadeIn 0.3s ease-out both;
+  }
+  .spinner::before, .spinner::after {
+    content: ""; position: absolute; border-radius: 50%; box-sizing: border-box;
+    border: 3px solid transparent; will-change: transform;
+  }
+  .spinner::before {
+    inset: 0; border-top-color: #00e5ff; border-right-color: rgba(0,229,255,0.35);
+    filter: drop-shadow(0 0 5px rgba(0,229,255,0.6));
+    animation: spin 1s cubic-bezier(0.55,0.2,0.45,0.8) infinite;
+  }
+  .spinner::after {
+    inset: 10px; border-bottom-color: #a970ff; border-left-color: rgba(169,112,255,0.35);
+    animation: spin 0.75s linear infinite reverse;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
   @keyframes spinFadeIn { from { opacity: 0; } to { opacity: 1; } }
@@ -532,6 +577,28 @@
   .all-dl-btn:active { transform: scale(0.94); background: rgba(0,229,255,0.22); }
   #app.browse-mode.drive-browse .all-dl-btn { display: flex; animation: allDlIn 0.3s ease; }
   @keyframes allDlIn { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: none; } }
+
+  /* ===== MOVIE TAB CATEGORIES ===== */
+  .cat-types { display: flex; gap: 4px; margin: 12px 16px 0; padding: 4px; border-radius: 30px; background: rgba(255,255,255,0.07); }
+  .cat-types .cat-chip { flex: 1; border: none; background: none; border-radius: 26px; padding: 10px; }
+  .cat-types .cat-chip.active { background: var(--blue); color: #001014; }
+  /* category: ek line me side scroll */
+  .cat-bar { display: flex; gap: 10px; margin: 12px 0; padding: 4px 16px; overflow-x: auto; scrollbar-width: none; }
+  .cat-bar::-webkit-scrollbar { display: none; }
+  .cat-bar .cat-tile { flex: 0 0 96px; }
+  .cat-chip { color: #eee; font-size: 13px; font-weight: 700; cursor: pointer; }
+  .cat-tile {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    height: 76px; border-radius: 16px; border: 2px solid transparent;
+    background: linear-gradient(145deg, hsl(var(--h),70%,34%), hsl(var(--h),65%,14%));
+    transition: transform 0.15s ease;
+  }
+  .cat-tile span { font-size: 24px; }
+  .cat-tile.active { border-color: #fff; box-shadow: 0 0 14px hsla(var(--h),90%,55%,0.7); }
+  .cat-tile:active { transform: scale(0.95); }
+  .cat-chip:focus, .cat-chip.focused { outline: 2px solid #fff; }
+  .cat-foot .cat-chip { background: none; border: none; color: #999; padding: 10px 20px; }
+  .cat-foot { display: flex; justify-content: center; padding: 16px; }
 
   /* ===== HOME: HERO BANNER ===== */
   .hero {
@@ -607,17 +674,22 @@
     flex: 0 0 108px; width: 108px; scroll-snap-align: start;
   }
 
-  .row-loading {
-    display: flex; gap: 12px; padding: 4px 16px 8px;
-  }
+  .row-loading { display: flex; gap: 12px; padding: 4px 16px 8px; overflow: hidden; animation: spinFadeIn 0.3s ease-out both; }
   .row-loading .skeleton-card {
-    flex: 0 0 108px; width: 108px; aspect-ratio: 2/3; border-radius: 12px;
-    background: linear-gradient(90deg, #101018 25%, #1a1a24 40%, #101018 60%);
-    background-size: 300% 100%; animation: shimmer 1.6s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-    will-change: background-position;
+    position: relative; overflow: hidden;
+    flex: 0 0 108px; width: 108px; aspect-ratio: 2/3; border-radius: 12px; background: #12121c;
   }
-  .row-loading { animation: spinFadeIn 0.3s ease-out both; }
-  @keyframes shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+  .row-loading .skeleton-card::after {
+    content: ""; position: absolute; inset: 0; transform: translateX(-100%); will-change: transform;
+    background: linear-gradient(100deg, transparent 20%, rgba(0,229,255,0.10) 45%, rgba(255,255,255,0.10) 50%, rgba(169,112,255,0.10) 55%, transparent 80%);
+    animation: shimmer 1.4s ease-in-out infinite;
+  }
+  .row-loading .skeleton-card:nth-child(2)::after { animation-delay: 0.12s; }
+  .row-loading .skeleton-card:nth-child(3)::after { animation-delay: 0.24s; }
+  .row-loading .skeleton-card:nth-child(4)::after { animation-delay: 0.36s; }
+  .row-loading .skeleton-card:nth-child(5)::after { animation-delay: 0.48s; }
+  .row-loading .skeleton-card:nth-child(n+6)::after { animation-delay: 0.6s; }
+  @keyframes shimmer { to { transform: translateX(100%); } }
 
   /* ===== ACTION POPUP (centered: Play + Download, animated) ===== */
   .action-sheet-overlay {
@@ -640,6 +712,45 @@
   @keyframes asPopOut { to { opacity: 0; transform: scale(0.9) translateY(12px); } }
   @keyframes asItemIn { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
 
+  /* Settings bottom sheet (Subtitle etc.) */
+  .set-sheet-overlay {
+    position: fixed; inset: 0; z-index: 720; display: none; align-items: flex-end; justify-content: center;
+    max-width: 430px; margin: 0 auto; background: rgba(0,0,0,0.62);
+    -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+  }
+  @media (orientation: landscape) { .set-sheet-overlay { max-width: 100%; } }
+  .set-sheet-overlay.active { display: flex; animation: asFade 0.2s ease; }
+  .set-sheet-overlay.closing { animation: asFadeOut 0.18s ease forwards; }
+  .set-sheet {
+    width: 100%; max-width: 520px; background: #0c0c12; border: 1px solid var(--glass-border); border-bottom: none;
+    border-radius: 22px 22px 0 0; max-height: 82vh; overflow-y: auto;
+    padding: 8px 0 calc(14px + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -12px 50px rgba(0,0,0,0.7), 0 0 40px rgba(0,229,255,0.07);
+    animation: setSheetUp 0.28s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  }
+  .set-sheet-overlay.closing .set-sheet { animation: setSheetDown 0.18s ease forwards; }
+  @keyframes setSheetUp { from { transform: translateY(40px); opacity: 0; } to { transform: none; opacity: 1; } }
+  @keyframes setSheetDown { to { transform: translateY(40px); opacity: 0; } }
+  .set-sheet-handle { width: 40px; height: 4px; border-radius: 4px; background: rgba(255,255,255,0.18); margin: 2px auto 6px; }
+  .set-sheet-head { display: flex; align-items: center; gap: 6px; padding: 6px 12px 10px 14px; border-bottom: 1px solid var(--glass-border); }
+  .set-sheet-title { flex: 1; font-size: 17px; font-weight: 700; color: #fff; }
+  .set-sheet-preview { margin: 14px 16px 4px; height: 92px; border-radius: 14px; display: flex; align-items: center; justify-content: center; padding: 0 10px; text-align: center;
+    background: linear-gradient(135deg, #1b2a3a, #0d1218 60%, #1a1424); border: 1px solid rgba(255,255,255,0.08); }
+  .set-sheet-preview span { font-weight: 700; padding: 3px 10px 4px; border-radius: 8px; text-shadow: 0 1px 3px #000; line-height: 1.25; }
+  .set-sheet-body { padding: 6px 0 2px; }
+  .set-opt { width: 100%; display: flex; align-items: center; gap: 12px; padding: 16px 20px; background: none; border: none;
+    border-bottom: 1px solid rgba(255,255,255,0.05); color: #fff; font: inherit; font-size: 15px; font-weight: 600; text-align: left; cursor: pointer; }
+  .set-opt:last-child { border-bottom: none; }
+  .set-opt:active { background: rgba(0,229,255,0.07); }
+  .set-opt .so-label { flex: 1; }
+  .set-opt .so-val { color: var(--blue); font-size: 13.5px; font-weight: 600; }
+  .set-opt .so-chev { opacity: .5; display: flex; }
+  .set-opt .so-chev svg { width: 18px; height: 18px; }
+  .set-opt .so-radio { width: 22px; height: 22px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.3); flex: none; position: relative; }
+  .set-opt.sel { color: var(--blue); }
+  .set-opt.sel .so-radio { border-color: var(--blue); }
+  .set-opt.sel .so-radio::after { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: var(--blue); }
+  .so-swatch { width: 18px; height: 18px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.35); flex: none; }
   .action-sheet {
     width: 86%; max-width: 340px; background: #0c0c12;
     border: 1px solid var(--glass-border); border-radius: 22px;
@@ -760,13 +871,10 @@
   @keyframes updShine { 0% { left: -60%; } 60%,100% { left: 130%; } }
   .upd-overlay.state-downloading .upd-btn { opacity: 0.5; pointer-events: none; }
   .upd-overlay.state-downloading .upd-btn::after { display: none; }
-  .upd-later {
-    width: 100%; margin-top: 10px; padding: 12px; border-radius: 14px; cursor: pointer;
-    font-size: 14px; font-weight: 700; color: #cfd2da; background: rgba(255,255,255,0.06);
-    border: 1px solid rgba(255,255,255,0.1);
-  }
-  .upd-later:hover, .upd-later:focus { background: rgba(255,255,255,0.12); outline: none; }
-  .upd-later.hidden { display: none; }
+  .upd-btn.alt { margin-top: 10px; color: #ffb4b4; background: rgba(255,90,90,0.10); border: 1px solid rgba(255,90,90,0.45); box-shadow: none; }
+  .upd-btn.alt.confirm { color: #fff; background: #d93636; border-color: #d93636; }
+  .upd-btn.hidden { display: none; }
+  .upd-overlay.state-downloading .upd-btn.alt { opacity: 0.5; pointer-events: none; }
   .upd-note { margin-top: 12px; font-size: 11.5px; color: var(--muted); }
 
   /* ===== CONFIRM DIALOG (delete confirmation) ===== */
@@ -793,6 +901,34 @@
   }
   .confirm-btn.cancel { background: rgba(255,255,255,0.08); color: #fff; }
   .confirm-btn.danger { background: #ff4d4d; color: #fff; }
+
+  /* ===== SHARE DOWNLOADS (Wi-Fi / hotspot) ===== */
+  .share-hdr-btn {
+    margin-left: auto; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--glass-border);
+    background: rgba(255,255,255,0.08); color: #fff; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  }
+  .share-bar {
+    margin: 4px 16px 6px; padding: 10px 12px; border-radius: 12px; display: flex; align-items: center; gap: 8px;
+    background: rgba(61,139,255,0.14); border: 1px solid rgba(61,139,255,0.4); color: #fff; font-size: 13px;
+  }
+  .share-bar.hidden { display: none; }
+  .share-bar .sb-txt { flex: 1; min-width: 0; line-height: 1.35; }
+  .share-bar button {
+    padding: 7px 12px; border-radius: 9px; border: none; background: rgba(255,255,255,0.14);
+    color: #fff; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  }
+  .share-box { max-width: 340px; }
+  .share-box .sh-col { display: flex; flex-direction: column; gap: 10px; }
+  .share-box .confirm-btn { flex: none; background: rgba(255,255,255,0.1); color: #fff; }
+  .share-box .confirm-btn.primary { background: #3d8bff; }
+  .share-code { font-size: 38px; font-weight: 800; letter-spacing: 8px; text-align: center; color: #fff; margin: 4px 0 2px; }
+  .share-sub { font-size: 12px; color: var(--muted); text-align: center; line-height: 1.5; margin-bottom: 12px; }
+  .share-pin { font-size: 30px; font-weight: 800; letter-spacing: 6px; text-align: center; min-height: 40px; color: #fff; margin-bottom: 10px; }
+  .share-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .share-keys .confirm-btn { padding: 12px 0; font-size: 18px; }
+  .share-dev { text-align: left; }
+  .share-dev small { display: block; font-weight: 400; opacity: 0.7; font-size: 11.5px; }
+  body.share-remote .grid-remove-btn, body.share-remote [data-remove-folder], body.share-remote [data-act="remove"] { display: none !important; }
 
   /* ===== DOWNLOADS VIEW ===== */
   .downloads-list { padding: 8px 16px 20px; }
@@ -1054,7 +1190,15 @@
   }
   .block-icon svg { width: 42px; height: 42px; }
   .block-title { font-size: 22px; font-weight: 700; color: #ff6b6b; }
+  .upd-later {
+    width: 100%; margin-top: 10px; padding: 12px; border-radius: 14px; cursor: pointer;
+    font-size: 14px; font-weight: 700; color: #cfd2da; background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.1);
+  }
+  .upd-later:hover, .upd-later:focus { background: rgba(255,255,255,0.12); outline: none; }
+  .upd-later.hidden { display: none; }
 </style>
+<script>if (window.DFLIX_TV) document.write('<link rel="stylesheet" href="tv.css">');</script>
 </head>
 <body>
 
@@ -1078,7 +1222,7 @@
 
 <div class="login-screen" id="loginScreen">
   <div class="logo" tabindex="-1">D<span>FLIX</span></div>
-  <div class="tagline">Abhi login available nahi hai. Admin ne abhi account set nahi kiya ya internet nahi hai - thodi der baad dobara try karo.</div>
+  <div class="tagline">Abhi login available nahi hai. Admin ne abhi account set nahi kiya - thodi der baad dobara try karo.</div>
   <button class="btn-primary" id="loginBtn">Dobara try karo</button>
   <div class="login-status" id="loginStatus"></div>
 </div>
@@ -1132,7 +1276,10 @@
   <div id="downloadsView" class="hidden">
     <div class="row-header" style="padding:16px 16px 6px;">
       <div class="row-title">Downloads</div>
+      <button class="share-hdr-btn" id="shareBtn" onclick="openSharePanel()">&#128225; Share</button>
+      <button class="share-hdr-btn" id="xferBtn" style="margin-left:8px" onclick="openTransferPanel()">&#128257; Transfer</button>
     </div>
+    <div class="share-bar hidden" id="shareBar"></div>
     <div class="downloads-list" id="downloadsList"></div>
   </div>
 
@@ -1147,9 +1294,12 @@
 
     <div class="pf-section-head">
       <div class="pf-section-title">History</div>
-      <button class="pf-clear" id="btnClearHistory" onclick="confirmClearHistory()">Clear all</button>
     </div>
-    <div class="hist-list" id="historyList"></div>
+    <button class="pf-menu-row" id="btnOpenHistory" onclick="openHistoryPage()">
+      <span class="pf-menu-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+      <span class="pf-menu-row-text">Watch History</span>
+      <span class="pf-menu-row-chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M9 6l6 6-6 6"/></svg></span>
+    </button>
 
     <div class="pf-section-head" style="margin-top:26px;">
       <div class="pf-section-title">Settings</div>
@@ -1168,20 +1318,77 @@
       <span class="pf-menu-row-text">Request Movie &amp; Series</span>
       <span class="pf-menu-row-chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M9 6l6 6-6 6"/></svg></span>
     </button>
+
+    <div class="pf-section-head" style="margin-top:26px;">
+      <div class="pf-section-title">About</div>
+    </div>
+    <button class="pf-menu-row" id="btnOpenAbout" onclick="openAboutPage()">
+      <span class="pf-menu-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg></span>
+      <span class="pf-menu-row-text">About D-FLIX</span>
+      <span class="pf-menu-row-chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M9 6l6 6-6 6"/></svg></span>
+    </button>
   </div>
 
   <div id="settingsView" class="hidden">
     <div class="pf-subpage-head">
-      <button class="icon-btn" id="btnSettingsBack" onclick="closeSettingsPage()" tabindex="0">
+      <button class="icon-btn" id="btnSettingsBack" onclick="settingsBack()" tabindex="0">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M19 12H5M12 5l-7 7 7 7"/></svg>
       </button>
-      <div class="pf-subpage-title">Settings</div>
+      <div class="pf-subpage-title" id="settingsTitle">Settings</div>
     </div>
+
+    <div id="settingsMain">
     <button class="pf-menu-row" id="btnFamilyMode" onclick="toggleFamilyMode()">
       <span class="pf-menu-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/></svg></span>
       <span class="pf-menu-row-text">Family Mode<br><span style="font-size:11.5px;font-weight:400;opacity:.65">Adult scenes par black screen, mute aur skip button</span></span>
       <span class="fm-switch on" id="fmSwitch"><span class="fm-knob"></span></span>
     </button>
+      <div id="settingsList"></div>
+      <div class="pf-section-head" style="margin-top:22px;"><div class="pf-section-title">Storage Usage</div></div>
+      <div class="set-usage" id="storageUsage"></div>
+    </div>
+
+    <div id="dlLocPanel" class="hidden">
+      <div class="request-body pf-request">
+        <div class="request-intro">Downloads kahan save hon, yaha tay karo. <b>Folder chuno</b> dabao, phone ka file manager khulega. Wahan folder select karke <b>Use this folder</b> dabao. File us folder ke andar <b>DFlix</b> naam ke folder me save hongi. Neeche kisi location par tap karoge to naye downloads wahin jayenge.</div>
+        <div id="dlLocList"></div>
+        <button class="btn-send-request" id="btnAddLoc" style="margin-top:14px;" onclick="pickDlFolder()">Folder chuno</button>
+        <div class="set-note" id="dlLocMsg"></div>
+      </div>
+    </div>
+
+    <div id="historyPanel" class="hidden">
+      <div class="pf-section-head" style="padding-top:4px;">
+        <div class="pf-section-title">Recently watched</div>
+        <button class="pf-clear" id="btnClearHistory" onclick="confirmClearHistory()">Clear all</button>
+      </div>
+      <div class="hist-list" id="historyList"></div>
+    </div>
+
+    <div id="aboutPanel" class="hidden">
+      <div class="about-card">
+        <div class="about-name">D-FLIX</div>
+        <div class="about-ver" id="aboutVer"></div>
+        <div class="about-text">Movies aur web series ko seedha stream karo ya download karke offline dekho. Apna built-in player, history, resume aur kai settings ke saath.</div>
+      </div>
+      <div class="set-usage" style="margin-top:14px;">
+        <div class="set-usage-row"><span>App</span><span>D-FLIX</span></div>
+        <div class="set-usage-row"><span>Version</span><span id="aboutVer2"></span></div>
+        <div class="set-usage-row"><span>Streaming &amp; Downloads</span><span>Google Drive</span></div>
+      </div>
+      <button class="pf-menu-row" id="btnPrivacy" style="margin-top:16px;" onclick="openPolicyPage('privacy')">
+        <span class="pf-menu-row-text">Privacy Policy</span>
+        <span class="pf-menu-row-chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M9 6l6 6-6 6"/></svg></span>
+      </button>
+      <button class="pf-menu-row" id="btnTerms" onclick="openPolicyPage('terms')">
+        <span class="pf-menu-row-text">Terms &amp; Conditions</span>
+        <span class="pf-menu-row-chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M9 6l6 6-6 6"/></svg></span>
+      </button>
+    </div>
+
+    <div id="policyPanel" class="hidden">
+      <div class="policy-body" id="policyBody"></div>
+    </div>
   </div>
 
   <div id="requestView" class="hidden">
@@ -1206,6 +1413,23 @@
   </div>
 </div>
 
+<div class="set-sheet-overlay" id="setSheetOverlay" onclick="if(event.target===this) closeSetSheet();">
+  <div class="set-sheet">
+    <div class="set-sheet-handle"></div>
+    <div class="set-sheet-head">
+      <button class="icon-btn" id="setSheetBack" onclick="setSheetBack()" tabindex="0" style="display:none;">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M19 12H5M12 5l-7 7 7 7"/></svg>
+      </button>
+      <div class="set-sheet-title" id="setSheetTitle"></div>
+      <button class="icon-btn" onclick="closeSetSheet()" tabindex="0">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="set-sheet-preview" id="setSheetPreview" style="display:none;"><span>Subtitle preview</span></div>
+    <div class="set-sheet-body" id="setSheetBody"></div>
+  </div>
+</div>
+
 <div class="action-sheet-overlay" id="actionSheetOverlay" onclick="if(event.target===this) closeActionSheet();">
   <div class="action-sheet">
     <div class="action-sheet-header">
@@ -1215,6 +1439,28 @@
       </button>
     </div>
     <div class="action-sheet-body" id="actionSheetBody"></div>
+  </div>
+</div>
+
+<div class="confirm-overlay" id="shareOverlay" onclick="if(event.target===this) closeSharePanel();">
+  <div class="confirm-box share-box" id="shareBox"></div>
+</div>
+
+<div class="confirm-overlay" id="xferOverlay">
+  <div class="confirm-box share-box" style="max-height:80vh;overflow-y:auto">
+    <div id="xferBody"></div>
+    <div class="sh-col">
+      <button class="confirm-btn" id="xferCancel" onclick="Android.shareCopyCancel()">Cancel copy</button>
+      <button class="confirm-btn primary" id="xferHide" onclick="hideXfer()">Hide</button>
+    </div>
+  </div>
+</div>
+
+<div class="confirm-overlay" id="serverOverlay" style="z-index:100001" onclick="if(event.target===this) closeServerPicker();">
+  <div class="confirm-box">
+    <div class="confirm-title">Kis server se chalayein?</div>
+    <div id="serverList" style="max-height:55vh;overflow-y:auto"></div>
+    <button class="confirm-btn cancel" style="width:100%" onclick="closeServerPicker()">Cancel</button>
   </div>
 </div>
 
@@ -1271,6 +1517,10 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M2 8h20M8 3v5M16 3v5"/></svg>
     Movie
   </button>
+  <button class="nav-item" id="navLiveTv" onclick="Android.openJio()" tabindex="-1">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M8 2l4 5 4-5"/></svg>
+    Live TV
+  </button>
   <button class="nav-item" id="navWebSeries" onclick="goWebSeries()" tabindex="-1">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
     Web Series
@@ -1294,7 +1544,7 @@
   <div class="name-sub">Apna naam likho, uske baad app khul jayega.</div>
   <input class="name-input" id="nameInput" type="text" maxlength="30" placeholder="Your name" autocomplete="off">
   <div class="name-error" id="nameError"></div>
-  <div class="name-sub" style="font-size:11px;opacity:.7;margin:10px 18px 0">Continue dabane se aap maante ho ki D-FLIX aapka naam, PC info (naam, Windows, CPU, RAM), Wi-Fi ka naam, shehar level ka approximate location (IP se), Google email, search aur watch / download activity admin ko bhejega.</div>
+  <div class="name-sub" style="font-size:11px;opacity:.7;margin:10px 18px 0">Continue dabane se aap maante ho ki D-FLIX aapka naam, phone info, Wi-Fi ka naam, live location (jab app khula ho), Google email, search aur watch / download activity admin ko bhejega.</div>
   <button class="btn-primary" id="nameBtn">Continue</button>
 </div>
 
@@ -1339,7 +1589,8 @@
       <div class="upd-msg hidden" id="updMsg"></div>
       <button class="upd-btn" id="updBtn" tabindex="0">Update Now</button>
       <button class="upd-later hidden" id="updLater" tabindex="0">Baad me</button>
-      <div class="upd-note" id="updNote">Update ke baad app khud restart hogi</div>
+      <button class="upd-btn alt hidden" id="updBtn2" tabindex="0">Uninstall &amp; Install</button>
+      <div class="upd-note" id="updNote">This update is required to keep using D-FLIX</div>
     </div>
   </div>
 </div>
@@ -1366,5 +1617,6 @@
 <div id="toast"></div>
 
 <script src="app.js"></script>
+<script>if (window.DFLIX_TV) document.write('<script src="tv.js"><\/script>');</script>
 </body>
 </html>

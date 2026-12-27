@@ -41,27 +41,6 @@ var customPosterMap = {}; // encodedKey(name) -> image URL
 // convert those characters into a safe, reversible-style encoding.
 // admin.html has the exact same function, so the key always matches on
 // both sides.
-
-// ==========================================================================
-// PC: VIDEO (PLAYER) CHALTE WAQT POSTER / BACKDROP LOAD NAHI HOTE
-// Player khulte hi main process <html> par "dflix-paused" class lagata hai. Us waqt har poster/backdrop
-// image ka load roka jata hai (queue me rehta hai) aur player band hote hi apne aap load ho jata hai.
-// (TMDB poster requests ko main.js me alag se roka jata hai - whenPlayerIdle.)
-// ==========================================================================
-var posterHold = [];
-function isPlayerRunning() { return document.documentElement.classList.contains("dflix-paused"); }
-function holdUntilIdle(fn) {
-  if (!isPlayerRunning()) { fn(); return; }
-  posterHold.push(fn);
-}
-try {
-  new MutationObserver(function () {
-    if (isPlayerRunning() || !posterHold.length) return;
-    var q = posterHold.splice(0);
-    q.forEach(function (f, i) { setTimeout(function () { try { f(); } catch (e) { } }, i * 20); });
-  }).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-} catch (e) { }
-
 function posterKeyEncode(name) {
   var normalized = (name || "").trim().toLowerCase().replace(/\s+/g, " ");
   return normalized.replace(/[.#$\[\]\/]/g, function (ch) {
@@ -190,7 +169,8 @@ function isOverlayOpen() {
     || confirmOverlay.classList.contains("active")
     || actionSheetOverlay.classList.contains("active")
     || notifOverlay.classList.contains("active")
-    || resumeOverlay.classList.contains("active");
+    || resumeOverlay.classList.contains("active")
+    || document.getElementById("setSheetOverlay").classList.contains("active");
 }
 
 function setTvNavFocus(index) {
@@ -321,24 +301,19 @@ function checkLogin() {
   // Not logged in: first try the token the admin made active (Firebase) - no Google login for the user.
   showLogin();
   var btn = document.getElementById("loginBtn");
-    if (btn) { btn.disabled = true; btn.textContent = "Login ho raha hai\u2026"; }
+  var oldText = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "Login ho raha hai…"; }
   var st0 = document.getElementById("loginStatus"); if (st0) st0.textContent = "";
-  if (autoLoginBusy) return;
-  autoLoginBusy = true;
-  // PC: login network call hai - jawab callback se aata hai (sendSync network ke liye nahi)
   setTimeout(function () {
-    try { Android.autoLogin("onAutoLoginResult"); } catch (e) { onAutoLoginResult({ ok: false }); }
+    var ok = false;
+    try { ok = Android.autoLogin() === true; } catch (e) { ok = false; }
+    if (btn) { btn.disabled = false; btn.textContent = oldText || "Dobara try karo"; }
+    if (ok) { showMain(); }
+    else {
+      var st = document.getElementById("loginStatus");
+      if (st) st.textContent = "Abhi login nahi mil raha. Internet check karo ya thodi der baad try karo.";
+    }
   }, 60);
-}
-
-var autoLoginBusy = false;
-function onAutoLoginResult(r) {
-  autoLoginBusy = false;
-  var btn = document.getElementById("loginBtn");
-  if (btn) { btn.disabled = false; btn.textContent = "Dobara try karo"; }
-  if (r && r.ok === true) { showMain(); return; }
-  var st = document.getElementById("loginStatus");
-  if (st) st.textContent = "Abhi login nahi mil raha. Internet check karo ya thodi der baad try karo.";
 }
 
 function showLogin() {
@@ -543,7 +518,8 @@ function goMovies() {
   settingsViewEl.classList.add("hidden");
   browseReturnToProfile = false;
   contentEl.classList.remove("hidden");
-  loadCategoryFolders(["Bollywood", "Hollywood", "Fast and Furious", "Mission Impossible",], "Movie", true, MOVIE_TAB_EXTRA_PATHS);
+  if (onlineOn()) renderMovieCategories();
+  else loadCategoryFolders(["Bollywood", "Hollywood", "Fast and Furious", "Mission Impossible"], "Movie", true, MOVIE_TAB_EXTRA_PATHS);
 }
 
 function goWebSeries() {
@@ -583,8 +559,8 @@ function shuffleArray(arr) {
   return a;
 }
 
-function loadCategoryFolders(folderNameList, label, shuffleResults, extraNestedPaths) {
-  contentEl.innerHTML = '<div class="row-header" style="padding:16px 16px 6px;"><div class="row-title">'
+function loadCategoryFolders(folderNameList, label, shuffleResults, extraNestedPaths, host) {
+  (host || contentEl).innerHTML = '<div class="row-header" style="padding:16px 16px 6px;"><div class="row-title">'
     + escapeHtml(label) + '</div></div><div id="categoryGrid"></div>';
   var gridEl = document.getElementById("categoryGrid");
   showLoadingState(gridEl);
@@ -874,13 +850,24 @@ function setActiveNav(el) {
 
 // ---------- Hardware/gesture back button (called from MainActivity.java) ----------
 function handleBackPress() {
-  // Update popup: force update band nahi hota; normal update me Esc = "Baad me"
-  if (updOverlay.classList.contains("active")) {
-    if (!updateForced && updateState !== "downloading" && updateState !== "restarting") updLater.click();
+  if (document.getElementById("serverOverlay").classList.contains("active")) {
+    closeServerPicker();
     return true;
   }
+  // Forced update screen can't be dismissed; back just leaves the app
+  if (updOverlay.classList.contains("active")) return false;
   if (searchOverlay.classList.contains("active")) {
     closeSearch();
+    return true;
+  }
+  var xferOv = document.getElementById("xferOverlay");
+  if (xferOv && xferOv.classList.contains("active")) {
+    hideXfer();
+    return true;
+  }
+  var shareOv = document.getElementById("shareOverlay");
+  if (shareOv && shareOv.classList.contains("active")) {
+    closeSharePanel();
     return true;
   }
   if (confirmOverlay.classList.contains("active")) {
@@ -895,11 +882,23 @@ function handleBackPress() {
     closeNotifications();
     return true;
   }
+  if (document.getElementById("setSheetOverlay").classList.contains("active")) {
+    setSheetBack();
+    return true;
+  }
   if (resumeOverlay.classList.contains("active")) {
     closeResumePopup();
     return true;
   }
-  if (viewMode === "request" || viewMode === "settings") {
+  if (viewMode === "settings" && dlLocOpen) {
+    openSettingsPage();
+    return true;
+  }
+  if (viewMode === "about" && curSetPanel === "policy") {
+    openAboutPage();
+    return true;
+  }
+  if (viewMode === "request" || viewMode === "settings" || viewMode === "history" || viewMode === "about") {
     goProfile();
     return true;
   }
@@ -956,9 +955,10 @@ function loadHomeRows(force) {
     return;
   }
   resetHeroState();
+  loadTmdbHero();
   rowsContainerEl.innerHTML =
     '<div class="row-section"><div class="row-header"><div class="row-title">Loading...</div></div>' +
-    '<div class="row-loading"><div class="skeleton-card"></div><div class="skeleton-card"></div><div class="skeleton-card"></div></div></div>';
+    '<div class="row-loading"><div class="skeleton-card"></div><div class="skeleton-card"></div><div class="skeleton-card"></div><div class="skeleton-card"></div><div class="skeleton-card"></div><div class="skeleton-card"></div><div class="skeleton-card"></div></div></div>';
   Android.listFiles(LOCKED_ROOT_FOLDER_ID, "onHomeRootLoaded");
 }
 
@@ -989,7 +989,7 @@ function onHomeRootLoaded(data) {
 function renderHomeFromCache() {
   var folders = homeRowsCache.folders;
   var looseFiles = homeRowsCache.looseFiles;
-  resetHeroState();   // new random hero every time Home is rendered
+  loadTmdbHero();     // banner: TMDB new + trending
 
   if (folders.length === 0 && looseFiles.length === 0) {
     rowsContainerEl.innerHTML = "";
@@ -1036,7 +1036,7 @@ function buildRowSkeleton(rowId, title, folder) {
 
   section.innerHTML =
     '<div class="row-header"><div class="row-title">' + escapeHtml(title) + '</div>' + seeAllBtn + '</div>' +
-    '<div class="row-loading" id="loading_' + rowId + '"><div class="skeleton-card"></div><div class="skeleton-card"></div><div class="skeleton-card"></div></div>' +
+    '<div class="row-loading" id="loading_' + rowId + '"><div class="skeleton-card"></div><div class="skeleton-card"></div><div class="skeleton-card"></div><div class="skeleton-card"></div><div class="skeleton-card"></div><div class="skeleton-card"></div><div class="skeleton-card"></div></div>' +
     '<div class="movie-row hidden" id="row_' + rowId + '"></div>';
 
   if (folder) {
@@ -1116,6 +1116,7 @@ function shuffleArray(a) {
 // All the home rows have finished loading - shuffle the pool and start
 // finding backdrops. If nothing usable is found, show "Coming Soon".
 function checkHeroFallback() {
+  if (onlineOn()) return;   // ON: banner TMDB se (loadTmdbHero)
   pendingHeroChecks--;
   if (pendingHeroChecks <= 0) {
     if (heroPool.length > 0) {
@@ -1202,7 +1203,6 @@ function startHeroCarousel() {
   showHeroCandidate(0);
   if (heroCandidates.length > 1) {
     heroRotateTimer = setInterval(function () {
-      if (document.documentElement.classList.contains("dflix-paused")) return;
       var nextIdx = (heroCandidateIndex + 1) % heroCandidates.length;
       showHeroCandidate(nextIdx);
     }, HERO_ROTATE_MS);
@@ -1223,7 +1223,6 @@ function pauseHeroCarousel() {
 function resumeHeroCarousel() {
   if (!heroRotateTimer && heroCandidates.length > 1 && viewMode === "home" && !document.hidden) {
     heroRotateTimer = setInterval(function () {
-      if (document.documentElement.classList.contains("dflix-paused")) return;
       var nextIdx = (heroCandidateIndex + 1) % heroCandidates.length;
       showHeroCandidate(nextIdx);
     }, HERO_ROTATE_MS);
@@ -1264,10 +1263,11 @@ function showHeroCandidate(idx) {
   if (!c) return;
   heroCandidateIndex = idx;
 
-  heroTagEl.textContent = "TRENDING IN " + c.rowTitle.toUpperCase();
-  setHeroTitle(heroDisplayName(c.name));
+  heroTagEl.textContent = c.type ? c.rowTitle : "TRENDING IN " + c.rowTitle.toUpperCase();
+  setHeroTitle(c.type ? c.name : heroDisplayName(c.name));
   heroPlayBtn.onclick = function () {
-    if (c.isFolder) openFolderSmart(c.id, c.name);
+    if (c.type) playTmdbItem(c.id, c.type, c.name);
+    else if (c.isFolder) openFolderSmart(c.id, c.name);
     else playVideo(c.id, c.name, null);
   };
 
@@ -1287,7 +1287,6 @@ function applyHeroBackground(url) {
   var showEl = heroActiveLayer === 0 ? heroBg1El : heroBg0El;
   var hideEl = heroActiveLayer === 0 ? heroBg0El : heroBg1El;
   if (!showEl || !hideEl) return;
-  if (url && isPlayerRunning()) { holdUntilIdle(function () { applyHeroBackground(url); }); return; }
   showEl.style.backgroundImage = url ? "url('" + url + "')" : "";
   showEl.classList.add("active");
   hideEl.classList.remove("active");
@@ -1348,11 +1347,11 @@ function onFilesLoaded(data) {
 // ---------- Search ----------
 function openSearch() {
   searchOverlay.classList.add("active");
+  if (!searchInput.value) { renderSearchHome(); loadTrending(); }
   setTimeout(function () { searchInput.focus(); }, 150);
 }
 
 function closeSearch() {
-  cancelAutoRequest();
   lastSearchKey = "";
   searchRequestSeq++;
   searchOverlay.classList.remove("active");
@@ -1364,7 +1363,6 @@ function closeSearch() {
 }
 
 function clearSearch() {
-  cancelAutoRequest();
   lastSearchKey = "";
   searchRequestSeq++;
   searchInput.value = "";
@@ -1372,6 +1370,7 @@ function clearSearch() {
   searchResultLabel.classList.add("hidden");
   searchBody.innerHTML = "";
   searchBody.appendChild(searchIdleState);
+  renderSearchHome();
   searchInput.focus();
 }
 
@@ -1381,12 +1380,12 @@ searchInput.addEventListener("input", function () {
   var keyword = searchInput.value.trim();
   btnClearSearch.style.display = keyword.length ? "flex" : "none";
   clearTimeout(searchTimer);
-  cancelAutoRequest();
 
   if (keyword.length === 0) {
     searchResultLabel.classList.add("hidden");
     searchBody.innerHTML = "";
     searchBody.appendChild(searchIdleState);
+    renderSearchHome();
     return;
   }
 
@@ -1399,21 +1398,32 @@ searchInput.addEventListener("input", function () {
   }
 
   // 1) INSTANT: folders straight from the in-memory index, on every keystroke.
-  //    No loading spinner - results just change as you type.
+  //    Also trigger TMDB search right away so user never sees an empty/stuck screen.
   var mySeq = ++searchRequestSeq;
+  var localFiles = [];
   try {
     var local = JSON.parse(Android.searchLocal(keyword));
-    if (local.files && local.files.length > 0) {
+    localFiles = (local && local.files) ? local.files : [];
+    if (localFiles.length > 0) {
       showSearchResults(local, keyword);
-    } else if (local.ready) {
-      searchBody.innerHTML = "";               // nothing local; files may still come
+    } else if (local && local.ready) {
+      searchBody.innerHTML = "";
       searchResultLabel.classList.add("hidden");
       lastSearchKey = "";
     }
-    if (!local.ready && lastSearchKey === "") {
+    if (local && !local.ready && lastSearchKey === "") {
       showStateScreen(searchBody, "\u23F3", "Search ready ho raha hai", "Folder list load ho rahi hai, bas thodi der...");
     }
   } catch (e) { }
+  if (keyword.length >= 2) {
+    searchBody.innerHTML = "";
+    searchResultLabel.classList.remove("hidden");
+    searchResultLabel.textContent = 'Results for "' + keyword + '"';
+    if (localFiles.length > 0) {
+      renderGrid({ files: localFiles }, searchBody, true);
+    }
+    searchTmdbFallback(keyword, localFiles);
+  }
 
   // 2) A moment later (only when typing pauses): folders + files from Drive,
   //    swapped in silently if anything changed.
@@ -1465,12 +1475,11 @@ function showSearchResults(data, keyword) {
   searchResultLabel.classList.remove("hidden");
   searchResultLabel.textContent = 'Results for "' + keyword + '"';
   renderGrid(data, searchBody, true);
-
-  // Nothing found -> after the user has stayed on this keyword for a moment,
-  // send it to the Firebase "requests" list automatically.
-  if (data && !data.error && data.files && data.files.length === 0) {
-    scheduleAutoRequest(keyword);
+  // Always show TMDB Online Embed results alongside Drive, excluding titles already on Drive
+  if (data && !data.error) {
+    searchTmdbFallback(keyword, data.files || []);
   }
+
   // log the keyword once the user stays on it for 2 seconds (not every typed letter)
   clearTimeout(searchLogTimer);
   if (data && !data.error && data.files) {
@@ -1479,62 +1488,9 @@ function showSearchResults(data, keyword) {
       if (!searchOverlay.classList.contains("active")) return;
       if (String(searchInput.value || "").trim().toLowerCase() !== String(keyword).trim().toLowerCase()) return;
       logEv(cnt === 0 ? "search_miss" : "search", keyword);
+      if (cnt > 0) saveRecent(keyword);
     }, 2000);
   }
-}
-
-// ---------- Auto request: searched name not found -> Firebase /requests ----------
-var autoReqTimer = null;
-var AUTO_REQ_WAIT_MS = 2000;     // user must stay on the "Nothing found" screen this long
-var AUTO_REQ_KEY = "dflix_auto_requests";
-
-function normalizeReqKey(name) {
-  return (name || "").toLowerCase().replace(/\s+/g, " ").trim();
-}
-function wasAutoRequested(key) {
-  try {
-    var arr = JSON.parse(localStorage.getItem(AUTO_REQ_KEY) || "[]");
-    return arr.indexOf(key) !== -1;
-  } catch (e) { return false; }
-}
-function markAutoRequested(key) {
-  try {
-    var arr = JSON.parse(localStorage.getItem(AUTO_REQ_KEY) || "[]");
-    if (arr.indexOf(key) === -1) arr.push(key);
-    if (arr.length > 300) arr = arr.slice(arr.length - 300);
-    localStorage.setItem(AUTO_REQ_KEY, JSON.stringify(arr));
-  } catch (e) { }
-}
-function cancelAutoRequest() {
-  if (autoReqTimer) { clearTimeout(autoReqTimer); autoReqTimer = null; }
-}
-function scheduleAutoRequest(keyword) {
-  cancelAutoRequest();
-  var key = normalizeReqKey(keyword);
-  if (key.length < 3 || key.charAt(0) === "#") return;
-  if (wasAutoRequested(key)) return;           // this device already requested this name
-  autoReqTimer = setTimeout(function () {
-    autoReqTimer = null;
-    // still on the same keyword, search still open, still nothing found?
-    if (!searchOverlay.classList.contains("active")) return;
-    if (normalizeReqKey(searchInput.value) !== key) return;
-    fetch(FIREBASE_DB_URL + "/requests.json", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: keyword,
-        note: "Auto request - searched but not found",
-        auto: true,
-        ts: Date.now()
-      })
-    })
-      .then(function (res) { return res.ok ? res.json() : Promise.reject(new Error("fail")); })
-      .then(function () {
-        markAutoRequested(key);
-        showToast('Not found - "' + keyword + '" request sent automatically');
-      })
-      .catch(function () { /* offline - will try again on the next search */ });
-  }, AUTO_REQ_WAIT_MS);
 }
 
 // ==========================================================================
@@ -1558,7 +1514,8 @@ function buildCardHtml(f) {
     + 'tabindex="0">';
 
   if (isVideo) {
-    html += '<div class="no-poster" id="' + uid + '" data-poster-query="' + escapeHtml(f.name) + '"><div class="gi">\uD83C\uDFAC</div></div>';
+    // video FILES don't load a poster any more - only folders do (saves data + keeps TV fast)
+    html += '<div class="no-poster"><div class="gi">\uD83C\uDFAC</div></div>';
     html += '<span class="badge">HD</span>';
   } else if (isFolder) {
     html += '<div class="no-poster" id="' + uid + '" data-poster-query="' + escapeHtml(f.name) + '"><div class="gi">\uD83D\uDCC1</div></div>';
@@ -1615,6 +1572,11 @@ function renderGrid(data, container, isSearch) {
   }
 
   var files = (data && data.files) ? data.files : [];
+
+  if (files.length === 0 && isSearch) {
+    container.innerHTML = "";   // Drive me nahi mila: sirf TMDB wala section dikhega
+    return;
+  }
 
   if (files.length === 0) {
     showStateScreen(container, "\uD83D\uDCED", "Nothing found",
@@ -1732,6 +1694,7 @@ function posterFileKey(prefix, raw) {
 }
 
 function downloadPosterUrl(key) {
+  if (shareRemote) return "http://" + shareRemote.ip + ":8766/dflix/poster/" + key + ".jpg?c=" + shareRemote.code;
   return LOCAL_SERVER_BASE + "/poster/" + key + ".jpg";
 }
 
@@ -1751,19 +1714,16 @@ function requestCustomPosterOnly(query, iconEl) {
   var fallbackIcon = iconEl.getAttribute("data-fallback-icon") || "\uD83C\uDF10";
   var img = document.createElement("img");
   img.className = "thumb";
+  img.src = customUrl;
   // If the Firebase poster URL 404s or fails to load, quietly fall back
   // to the globe icon instead of showing a broken-image icon forever.
   img.addEventListener("error", function () {
     var div = document.createElement("div");
     div.className = "no-poster";
     div.innerHTML = '<div class="gi">' + fallbackIcon + '</div>';
-    if (img.parentNode) img.replaceWith(div);
+    img.replaceWith(div);
   }, { once: true });
-  holdUntilIdle(function () {
-    if (!iconEl.parentNode) return;
-    img.src = customUrl;
-    iconEl.replaceWith(img);
-  });
+  iconEl.replaceWith(img);
 }
 
 function requestPoster(query, iconEl, persist) {
@@ -1880,6 +1840,7 @@ function savePosterBytesToDisk(persist, dataUrl) {
 var DOWNLOAD_FOLDER_POSTERS_KEY = "dflix_download_folder_posters";
 
 function loadDownloadFolderPosters() {
+  if (shareRemote) return shareRemote.folderPosters || {};
   try {
     var raw = localStorage.getItem(DOWNLOAD_FOLDER_POSTERS_KEY);
     return raw ? JSON.parse(raw) : {};
@@ -1897,8 +1858,9 @@ function resolveStoredPosterSrc(value) {
 }
 
 function saveDownloadFolderPoster(folderName, keyOrDataUrl) {
+  schedulePushShareData();
   try {
-    var map = loadDownloadFolderPosters();
+    var map = loadDownloadFolderPostersLocal();
     map[folderName] = keyOrDataUrl;
     localStorage.setItem(DOWNLOAD_FOLDER_POSTERS_KEY, JSON.stringify(map));
   } catch (e) { /* storage full/unavailable - ignore */ }
@@ -1921,13 +1883,8 @@ function removeDownloadFolderPoster(folderName) {
 function applyPosterImage(iconEl, url) {
   var img = document.createElement("img");
   img.className = "thumb";
-  // image load fail ho (link toota / blocked) to wapas placeholder icon dikhao, broken-image nahi
-  img.addEventListener("error", function () { if (img.parentNode) img.replaceWith(iconEl); }, { once: true });
-  holdUntilIdle(function () {
-    if (!iconEl.parentNode) return;       // card hat chuka hai (scroll / navigation)
-    img.src = url;
-    iconEl.replaceWith(img);
-  });
+  img.src = url;
+  iconEl.replaceWith(img);
 }
 
 // Saved poster files are served from disk via the local server
@@ -2042,7 +1999,7 @@ function openActionSheet(id, name, isFolder) {
     if (isFolder) {
       startFolderDownload(id, name);
     } else {
-      startFileDownload(id, name);
+      askDlLocation(function () { startFileDownload(id, name); });
     }
   });
 
@@ -2077,26 +2034,43 @@ function closeActionSheet() {
 
 var DOWNLOADS_STORAGE_KEY = "dflix_downloads_v2";
 
-function loadDownloads() {
+// When connected to another device (Share over Wi-Fi/hotspot) shareRemote = {ip, code, name, items, folderPosters}
+// and the Downloads tab shows THAT device's downloads (read-only). Otherwise it is this device's own list.
+var shareRemote = null;
+
+function loadDownloadsLocal() {
   try {
     var raw = localStorage.getItem(DOWNLOADS_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
+    var list = raw ? JSON.parse(raw) : [];
+    // an entry without a name used to crash the whole list (blank screen): repair it
+    list.forEach(function (item) {
+      if (item.name) return;
+      var real = "";
+      try { real = Android.getDownloadName(item.id); } catch (e) { }
+      item.name = real || "D-FLIX Video.mp4";
+    });
+    return list;
   } catch (e) {
     return [];
   }
+}
+
+function loadDownloads() {
+  return shareRemote ? shareRemote.items : loadDownloadsLocal();
 }
 
 function saveDownloads(list) {
   try {
     localStorage.setItem(DOWNLOADS_STORAGE_KEY, JSON.stringify(list));
   } catch (e) { /* storage full/unavailable - ignore */ }
+  schedulePushShareData();
 }
 
 // When the app reopens, the real native task for items that had a
 // "downloading" status doesn't survive (the process itself has
 // restarted), so they're immediately marked as "error" (retry-able).
 (function sanitizeStaleDownloadsOnLoad() {
-  var list = loadDownloads();
+  var list = loadDownloadsLocal();
   var changed = false;
   list.forEach(function (item) {
     if (item.status === "downloading") {
@@ -2109,7 +2083,7 @@ function saveDownloads(list) {
 })();
 
 function upsertDownloadEntry(patch) {
-  var list = loadDownloads();
+  var list = loadDownloadsLocal();
   var idx = -1;
   for (var i = 0; i < list.length; i++) {
     if (list[i].id === patch.id) { idx = i; break; }
@@ -2128,7 +2102,7 @@ function upsertDownloadEntry(patch) {
     }
     list[idx] = merged;
   }
-  if (list.length > 200) list = list.slice(0, 200);
+  if (list.length > 2000) list = list.slice(0, 2000);
   saveDownloads(list);
   return list;
 }
@@ -2139,12 +2113,12 @@ function upsertDownloadEntry(patch) {
 // top) - so here the whole batch is prepended at once, in the correct order.
 function upsertDownloadEntriesBatch(patches) {
   if (!patches || patches.length === 0) return;
-  var list = loadDownloads();
+  var list = loadDownloadsLocal();
   var newIds = {};
   patches.forEach(function (p) { newIds[p.id] = true; });
   list = list.filter(function (item) { return !newIds[item.id]; });
   list = patches.concat(list);
-  if (list.length > 200) list = list.slice(0, 200);
+  if (list.length > 2000) list = list.slice(0, 2000);
   saveDownloads(list);
 }
 
@@ -2159,7 +2133,7 @@ function findDownloadEntry(id) {
 // For automatic situations like cancel/error, remove from the list without
 // a confirmation - the file has already been deleted natively (LocalDownloadManager).
 function removeDownloadEntryQuiet(id) {
-  var list = loadDownloads().filter(function (i) { return i.id !== id; });
+  var list = loadDownloadsLocal().filter(function (i) { return i.id !== id; });
   saveDownloads(list);
   renderDownloadsList();
   refreshDownloadFolderViewIfOpen();
@@ -2167,6 +2141,7 @@ function removeDownloadEntryQuiet(id) {
 
 // If the user presses the "Delete/Cancel" button, show a confirmation popup first.
 function openConfirmDelete(id, name) {
+  if (shareRemote) return;   // other device's downloads are read-only
   var item = findDownloadEntry(id);
   var isDownloading = item && item.status === "downloading";
   confirmTitle.textContent = isDownloading ? "Cancel download?" : "Delete?";
@@ -2188,6 +2163,7 @@ function closeConfirm() {
 // For deleting an entire folder (all files inside it, whether already
 // downloaded or still in progress) with a single confirmation.
 function openConfirmDeleteFolder(folderName) {
+  if (shareRemote) return;
   var items = loadDownloads().filter(function (i) { return i.folderName === folderName; });
   confirmTitle.textContent = "Delete All";
   confirmMsg.textContent = 'All (' + items.length + ') files in "' + folderName + '" will be permanently deleted.';
@@ -2199,6 +2175,7 @@ function openConfirmDeleteFolder(folderName) {
 }
 
 function performDeleteFolder(folderName) {
+  if (shareRemote) return;
   var items = loadDownloads().filter(function (i) { return i.folderName === folderName; });
   items.forEach(function (item) {
     try { Android.deleteDownloadedFile(item.id, item.name); } catch (e) { /* even on an older APK, still remove it from the list */ }
@@ -2216,6 +2193,7 @@ function performDeleteFolder(folderName) {
 
 // The actual delete after confirmation: the native side also removes the file from disk.
 function performDelete(id, name) {
+  if (shareRemote) return;
   try {
     Android.deleteDownloadedFile(id, name);
   } catch (e) { /* even on an older APK, still remove it from the list */ }
@@ -2230,27 +2208,35 @@ function performDelete(id, name) {
   showToast("Deleted");
 }
 
-function startFileDownload(fileId, fileName) {
+// meta (optional): { displayName, posterName } - the Downloads card then shows the movie / series
+// FOLDER's name + banner instead of the raw quality file's name.
+function startFileDownload(fileId, fileName, meta) {
   if (guardLock(fileId)) return;
+  meta = meta || {};
   logEv("download", fileName);
-  upsertDownloadEntry({
+  var entry = {
     id: fileId, name: fileName, isFolder: false,
     status: "downloading", received: 0, total: 0, speed: 0, ts: Date.now()
-  });
+  };
+  if (meta.folderName) { entry.folderName = meta.folderName; entry.subPath = meta.subPath || []; }
+  if (meta.displayName) entry.displayName = meta.displayName;
+  if (meta.posterName) entry.posterName = meta.posterName;
+  upsertDownloadEntry(entry);
   try {
     Android.downloadFile(fileId, fileName);
   } catch (e) {
     upsertDownloadEntry({ id: fileId, status: "error", errorMsg: "Download could not start" });
   }
-  prefetchDownloadPoster(fileName, { type: "file", id: fileId });
-  showToast("Download started: " + fileName);
+  if (meta.folderName) prefetchDownloadPoster(meta.posterName || meta.folderName, { type: "folder", name: meta.folderName });   // show banner for the show's folder
+  else prefetchDownloadPoster(meta.posterName || fileName, { type: "file", id: fileId });
+  showToast("Download started: " + (meta.displayName || fileName));
   goDownloads();
 }
 
 function retryDownload(fileId) {
   var item = findDownloadEntry(fileId);
   if (!item) return;
-  startFileDownload(item.id, item.name);
+  startFileDownload(item.id, item.name, { displayName: item.displayName, posterName: item.posterName, folderName: item.folderName, subPath: item.subPath });
 }
 
 // Header button (next to search) - downloads everything inside the folder
@@ -2258,22 +2244,42 @@ function retryDownload(fileId) {
 function downloadCurrentFolder() {
   var top = folderStack[folderStack.length - 1];
   if (!top || folderStack.length <= 1) return;
-  startFolderDownload(top.id, top.name);
+  startFolderDownload(top.id, top.name, folderStack[folderStack.length - 2]);
 }
 
-function startFolderDownload(folderId, folderName) {
+// A SEASON folder (Season 1, S02 ...) is saved INSIDE its show's download folder, so
+// "Stranger Things" in Downloads holds Season 1, Season 2 ... together, like in the app.
+//   returns { top: name of the Downloads folder, prefix: sub-folders to put the files in }
+function seriesDlCtx(folderName, parent) {
+  var pn = normalizeFolderName(parent && parent.name);
+  var isCategory = !pn || /^(mydrive|home|movies|webseries|webseriess|series|tvseries|tvshows|anime|cartoon|animation)$/.test(pn);
+  if (parent && !isCategory && isSeasonLikeName(folderName)) {
+    return { top: parent.name, prefix: [folderName] };
+  }
+  return { top: folderName, prefix: [] };
+}
+
+function startFolderDownload(folderId, folderName, parent) {
   if (guardLock(folderId)) return;
-  smartFolderDownload(folderId, folderName);
+  smartFolderDownload(folderId, folderName, seriesDlCtx(folderName, parent));
 }
 
-function plainFolderDownload(folderId, folderName) {
+var dlPrefixPending = {};   // Downloads-folder name -> sub-folder prefix, used when the native scan reports back
+
+function plainFolderDownload(folderId, folderName, ctx) {
+  askDlLocation(function () { plainFolderDownload_(folderId, folderName, ctx); });
+}
+
+function plainFolderDownload_(folderId, folderName, ctx) {
+  ctx = ctx || { top: folderName, prefix: [] };
+  dlPrefixPending[ctx.top] = ctx.prefix;
   try {
-    Android.downloadFolder(folderId, folderName);
+    Android.downloadFolder(folderId, ctx.top);
   } catch (e) {
     showToast("Content download is not supported on this device");
     return;
   }
-  prefetchDownloadPoster(folderName, { type: "folder", name: folderName });
+  prefetchDownloadPoster(ctx.top, { type: "folder", name: ctx.top });
   showToast("Scanning folder: " + folderName);
   goDownloads();
 }
@@ -2286,16 +2292,37 @@ function plainFolderDownload(folderId, folderName) {
 function onFolderDownloadQueued(filesJson, folderName) {
   var files = [];
   try { files = JSON.parse(filesJson); } catch (e) { files = []; }
+  var prefix = dlPrefixPending[folderName] || [];
+  delete dlPrefixPending[folderName];
   var patches = files.map(function (f) {
     return {
       id: f.id, name: f.name, isFolder: false, folderName: folderName,
-      subPath: f.subPath || [],
+      subPath: prefix.concat(f.subPath || []),
       status: "downloading", received: 0, total: 0, speed: 0, ts: Date.now()
     };
   });
   upsertDownloadEntriesBatch(patches);
   if (viewMode === "downloads") renderDownloadsList();
 }
+
+
+function registerEmbedDownload(fileId, fileName, posterUrl) {
+  try {
+    upsertDownloadEntry({
+      id: fileId,
+      name: fileName,
+      isFolder: false,
+      status: "downloading",
+      received: 0,
+      total: 0,
+      speed: 0,
+      poster: posterUrl || "",
+      ts: Date.now()
+    });
+    if (viewMode === "downloads") renderDownloadsList();
+  } catch (e) {}
+}
+window.registerEmbedDownload = registerEmbedDownload;
 
 function onDownloadProgress(fileId, receivedBytes, totalBytes, speedBytesPerSec) {
   upsertDownloadEntry({ id: fileId, status: "downloading", received: receivedBytes, total: totalBytes, speed: speedBytesPerSec });
@@ -2390,6 +2417,10 @@ function goDownloads() {
   settingsViewEl.classList.add("hidden");
   browseReturnToProfile = false;
   downloadsViewEl.classList.remove("hidden");
+  // direct-link downloads are recorded natively: pull them in every time the tab opens
+  try {
+    if (window.Android && Android.getDirectDownloads) syncEmbedDownloads(Android.getDirectDownloads());
+  } catch (e) {}
   renderDownloadsList();
 }
 
@@ -2532,7 +2563,8 @@ function buildDownloadFolderCardHtml(folderName, items) {
   if (savedPosterSrc) {
     html += '<img class="thumb" src="' + savedPosterSrc + '" data-fallback-icon="\uD83D\uDCC1">';
   } else {
-    html += '<div class="no-poster" id="' + uid + '" data-poster-query="' + escapeHtml(folderName) + '" data-persist-type="folder" data-persist-name="' + escapeHtml(folderName) + '"><div class="gi">\uD83D\uDCC1</div></div>';
+    if (shareRemote) html += '<div class="no-poster"><div class="gi">\uD83D\uDCC1</div></div>';   // other device's list: no lookups / no saving here
+    else html += '<div class="no-poster" id="' + uid + '" data-poster-query="' + escapeHtml(folderName) + '" data-persist-type="folder" data-persist-name="' + escapeHtml(folderName) + '"><div class="gi">\uD83D\uDCC1</div></div>';
   }
   html += '<button class="grid-remove-btn" data-remove-folder="' + escapeHtml(folderName) + '" title="Delete entire folder">'
     + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>';
@@ -2546,6 +2578,13 @@ function attachDownloadFolderCardHandlers(container) {
     var folderName = card.getAttribute("data-folder-name");
     card.addEventListener("click", function (e) {
       if (e.target.closest(".grid-remove-btn")) return;
+      // A folder holding just ONE downloaded file (a movie / one episode) plays that downloaded
+      // quality straight away; folders with several files open as a grid.
+      var inFolder = loadDownloads().filter(function (i) { return i.folderName === folderName; });
+      if (inFolder.length === 1 && inFolder[0].status === "completed" && !(inFolder[0].subPath && inFolder[0].subPath.length)) {
+        playDownloadItem(inFolder[0].id, inFolder[0].name);
+        return;
+      }
       enterDownloadFolder(folderName);
     });
 
@@ -2670,7 +2709,7 @@ function buildDownloadSubfolderCardHtml(name, items) {
 
   var html = '<div class="grid-card folder-card download-subfolder-card" '
     + 'data-subfolder-name="' + escapeHtml(name) + '" tabindex="0">';
-  html += '<div class="no-poster" id="' + uid + '" data-poster-query="' + escapeHtml(name) + '"><div class="gi">\uD83D\uDCC1</div></div>';
+  html += '<div class="no-poster"><div class="gi">\uD83D\uDCC1</div></div>';
   if (completedCount < items.length) {
     html += '<span class="badge">' + completedCount + '/' + items.length + '</span>';
   }
@@ -2714,21 +2753,39 @@ function refreshDownloadFolderViewIfOpen() {
 function buildDownloadCardHtml(item) {
   posterUidSeq++;
   var uid = "dlposter_u" + posterUidSeq;
+  var shownName = item.displayName || item.name;
 
   var html = '<div class="grid-card download-complete-card" '
     + 'data-id="' + item.id + '" data-name="' + escapeHtml(item.name) + '" tabindex="0">';
   var savedPosterSrc = item.posterKey ? downloadPosterUrl(item.posterKey) : resolveStoredPosterSrc(item.poster);
+  if (!savedPosterSrc && item.folderName) {
+    // file inside a downloaded folder -> use the FOLDER's saved banner (no separate poster lookup per file)
+    savedPosterSrc = resolveStoredPosterSrc(loadDownloadFolderPosters()[item.folderName]);
+  }
   if (savedPosterSrc) {
     html += '<img class="thumb" src="' + savedPosterSrc + '" data-fallback-icon="' + getFileIcon(item.name) + '">';
+  } else if (item.folderName || shareRemote) {
+    html += '<div class="no-poster"><div class="gi">' + getFileIcon(item.name) + '</div></div>';
   } else {
-    html += '<div class="no-poster" id="' + uid + '" data-poster-query="' + escapeHtml(item.name) + '" data-persist-type="file" data-persist-id="' + escapeHtml(item.id) + '"><div class="gi">' + getFileIcon(item.name) + '</div></div>';
+    html += '<div class="no-poster" id="' + uid + '" data-poster-query="' + escapeHtml(item.posterName || item.name) + '" data-persist-type="file" data-persist-id="' + escapeHtml(item.id) + '"><div class="gi">' + getFileIcon(item.name) + '</div></div>';
   }
   html += '<span class="badge saved">\u2713 Saved</span>';
   html += '<button class="grid-remove-btn" data-remove-id="' + item.id + '" title="Remove">'
     + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>';
-  html += '<div class="grid-name">' + escapeHtml(item.name) + '</div>';
+  html += '<div class="grid-name">' + escapeHtml(shownName) + '</div>';
   html += '</div>';
   return html;
+}
+
+// Plays a finished download - from this device, or streamed from the device we are connected to
+function playDownloadItem(id, name) {
+  if (shareRemote) {
+    try { Android.sharePlay(shareRemote.ip, shareRemote.code, id, name); }
+    catch (e) { showToast("Update the app to play from another device"); }
+    return;
+  }
+  try { Android.playLocalFile(id, name); }
+  catch (err) { Android.openFile(id, name); }
 }
 
 function attachDownloadCardHandlers(container) {
@@ -2738,11 +2795,7 @@ function attachDownloadCardHandlers(container) {
 
     card.addEventListener("click", function (e) {
       if (e.target.closest(".grid-remove-btn")) return;
-      try {
-        Android.playLocalFile(id, name);
-      } catch (err) {
-        Android.openFile(id, name);
-      }
+      playDownloadItem(id, name);
     });
 
     var removeBtn = card.querySelector(".grid-remove-btn");
@@ -2814,11 +2867,7 @@ function attachDownloadRowHandlers() {
     var playBtn = row.querySelector('[data-act="play"]');
     if (playBtn) {
       playBtn.addEventListener("click", function () {
-        try {
-          Android.playLocalFile(item.id, item.name);
-        } catch (e) {
-          Android.openFile(item.id, item.name);
-        }
+        playDownloadItem(item.id, item.name);
       });
     }
 
@@ -2844,7 +2893,7 @@ function attachDownloadRowHandlers() {
 
 // ---------- Helpers ----------
 function getFileIcon(name) {
-  var lower = name.toLowerCase();
+  var lower = String(name || "").toLowerCase();
   if (lower.endsWith(".mkv") || lower.endsWith(".mp4") || lower.endsWith(".avi") || lower.endsWith(".mov")) return "\uD83C\uDFAC";
   if (lower.endsWith(".mp3") || lower.endsWith(".m4a")) return "\uD83C\uDFB5";
   if (lower.endsWith(".jpg") || lower.endsWith(".png") || lower.endsWith(".jpeg")) return "\uD83D\uDDBC\uFE0F";
@@ -3079,21 +3128,450 @@ function closeRequestPage() {
 }
 
 // ---------- Settings page (opened from Profile) ----------
+var dlLocOpen = false;
+
+function setInt_(k, v) { try { Android.setSettingInt(k, v | 0); } catch (e) { } }
+function getInt_(k, d) { try { return Android.getSettingInt(k, d); } catch (e) { return d; } }
+function setBool_(k, v) { try { Android.setSettingBool(k, !!v); } catch (e) { } }
+function getBool_(k, d) { try { return Android.getSettingBool(k, d); } catch (e) { return d; } }
+
+var SET_QUALITY = [[0, "Ask every time"], [480, "480p"], [720, "720p"], [1080, "1080p"]];
+var SETTINGS_SECTIONS = [
+  { title: "Online", rows: [
+    { id: "online", type: "toggle", key: "p_online", def: true, label: "Online Server", hint: "ON: TMDB se online dekho. OFF: sirf Drive" }
+  ] },
+  { title: "Player", rows: [
+    { id: "speed", type: "choice", key: "p_speed", def: 100, label: "Playback speed", items: [[50, "0.5x"], [75, "0.75x"], [100, "1x (Normal)"], [125, "1.25x"], [150, "1.5x"], [200, "2x"]], hint: "Video kis speed se shuru ho (Android 6+)" },
+    { id: "boost", type: "choice", key: "p_boost", def: 0, label: "Audio boost", items: [[0, "Off"], [600, "Low"], [1200, "Medium"], [1800, "High"], [2400, "Max"]], hint: "Dheemi awaaz wali video ko tez kare" },
+    { id: "wq", type: "choice", key: "p_wq", def: 0, label: "Watch quality", items: SET_QUALITY, hint: "Play dabate hi is quality me chalega" },
+    { id: "autoplay", type: "toggle", key: "p_autoplay", def: true, label: "Autoplay next episode", hint: "Episode khatam hote hi agla chalu" },
+    { id: "skip", type: "choice", key: "p_skip", def: 10, label: "Skip duration", items: [[5, "5 seconds"], [10, "10 seconds"], [15, "15 seconds"], [30, "30 seconds"]], hint: "Double tap aur remote ke -/+ ke liye" },
+    { id: "subtitle", type: "subtitle", label: "Subtitle", hint: "Size, color and background" },
+    { id: "aspect", type: "choice", key: "p_aspect", def: 0, label: "Default aspect", items: [[0, "Fit"], [1, "Fill (crop)"], [2, "Stretch"]] },
+    { id: "gest", type: "toggle", key: "p_gestures", def: true, label: "Swipe gestures", hint: "Brightness, volume aur seek swipe" },
+    { id: "resume", type: "toggle", key: "p_resume", def: true, label: "Resume popup", hint: "Off = video bina pooche wahin se resume hoga" }
+  ] },
+  { title: "Downloads", rows: [
+    { id: "dlq", type: "choice", key: "dl_q", def: 0, label: "Default download quality", items: SET_QUALITY, hint: "Chuni quality par seedha download shuru" },
+    { id: "dlloc", type: "link", label: "Download location", hint: "Folder khud likh ke add karo, kai bhi rakh sakte ho" }
+  ] }
+];
+
+var SUBTITLE_OPTS = [
+  { key: "p_sub_size", def: 20, label: "Size", items: [[16, "Small"], [20, "Medium"], [26, "Large"], [32, "Extra large"]] },
+  { key: "p_sub_color", def: -1, label: "Color", items: [[-1, "White"], [(0xFFFFEB3B | 0), "Yellow"], [(0xFF00E5FF | 0), "Cyan"], [(0xFF76FF03 | 0), "Green"]] },
+  { key: "p_sub_bg", def: 1, label: "Background", items: [[0, "Off"], [1, "Normal"], [2, "Dark"]] }
+];
+
+function setItemName_(o) {
+  var cur = getInt_(o.key, o.def), nm = String(cur);
+  o.items.forEach(function (it) { if (it[0] === cur) nm = it[1]; });
+  return nm;
+}
+
+function subtitleSummary_() {
+  return SUBTITLE_OPTS.map(setItemName_).join(" \u00B7 ");
+}
+
+function setChev_() {
+  return '<span class="pf-menu-row-chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M9 6l6 6-6 6"/></svg></span>';
+}
+
+function activeLocLabel_() {
+  try {
+    var info = JSON.parse(Android.getStorageInfo());
+    for (var i = 0; i < info.locations.length; i++) if (info.locations[i].active) return info.locations[i].isDefault ? "Phone" : info.locations[i].path;
+  } catch (e) { }
+  return "Phone";
+}
+
+function renderSettingsList() {
+  var host = document.getElementById("settingsList");
+  if (!host) return;
+  host.innerHTML = "";
+  SETTINGS_SECTIONS.forEach(function (sec) {
+    var h = document.createElement("div");
+    h.className = "pf-section-head";
+    h.style.marginTop = "22px";
+    h.innerHTML = '<div class="pf-section-title"></div>';
+    h.firstChild.textContent = sec.title;
+    host.appendChild(h);
+    sec.rows.forEach(function (r) {
+      var b = document.createElement("button");
+      b.className = "pf-menu-row";
+      b.setAttribute("tabindex", "0");
+      var txt = '<span class="pf-menu-row-text"></span>';
+      var tail = "";
+      if (r.type === "toggle") {
+        tail = '<span class="fm-switch' + (getBool_(r.key, r.def) ? " on" : "") + '"><span class="fm-knob"></span></span>';
+      } else if (r.type === "choice") {
+        tail = '<span class="set-val"></span>' + setChev_();
+      } else {
+        tail = '<span class="set-val"></span>' + setChev_();
+      }
+      b.innerHTML = txt + tail;
+      var t = b.querySelector(".pf-menu-row-text");
+      t.textContent = r.label;
+      if (r.hint) {
+        var sub = document.createElement("span");
+        sub.className = "set-sub";
+        sub.textContent = r.hint;
+        t.appendChild(document.createElement("br"));
+        t.appendChild(sub);
+      }
+      var val = b.querySelector(".set-val");
+      if (val) {
+        if (r.type === "choice") {
+          var cur = getInt_(r.key, r.def), nm = String(cur);
+          r.items.forEach(function (it) { if (it[0] === cur) nm = it[1]; });
+          val.textContent = nm;
+        } else if (r.type === "subtitle") {
+          val.textContent = subtitleSummary_();
+        } else {
+          val.textContent = activeLocLabel_();
+        }
+      }
+      b.addEventListener("click", function () {
+        if (r.type === "toggle") {
+          setBool_(r.key, !getBool_(r.key, r.def));
+          renderSettingsList();
+        } else if (r.type === "choice") {
+          openSettingChoice(r);
+        } else if (r.type === "subtitle") {
+          openSubtitleSettings();
+        } else {
+          openDlLocPanel();
+        }
+      });
+      host.appendChild(b);
+    });
+  });
+}
+
+// ---- Settings bottom sheet (Subtitle options + choice lists) ----
+var setSheetCloseTimer = null;
+var setSheetLevel = "";   // "subtitle" | "choice-sub" (choice inside Subtitle) | "choice"
+
+function openSetSheet_() {
+  var ov = document.getElementById("setSheetOverlay");
+  clearTimeout(setSheetCloseTimer);
+  ov.classList.remove("closing");
+  ov.classList.add("active");
+}
+
+function closeSetSheet() {
+  var ov = document.getElementById("setSheetOverlay");
+  if (!ov.classList.contains("active")) return;
+  ov.classList.add("closing");
+  clearTimeout(setSheetCloseTimer);
+  setSheetCloseTimer = setTimeout(function () { ov.classList.remove("active", "closing"); }, 180);
+  setSheetLevel = "";
+}
+
+// Android / TV back: choices inside Subtitle go back to the Subtitle list, otherwise close
+function setSheetBack() {
+  if (setSheetLevel === "choice-sub") { openSubtitleSettings(); return; }
+  closeSetSheet();
+}
+
+function setSheetHead_(title, showBack) {
+  document.getElementById("setSheetTitle").textContent = title;
+  document.getElementById("setSheetBack").style.display = showBack ? "" : "none";
+}
+
+function colorCss_(c) {
+  var h = ((c >>> 0) & 0xFFFFFF).toString(16);
+  while (h.length < 6) h = "0" + h;
+  return "#" + h;
+}
+
+function updateSubPreview_() {
+  var box = document.getElementById("setSheetPreview");
+  var sp = box.firstChild;
+  var size = getInt_("p_sub_size", 20), col = getInt_("p_sub_color", -1), bg = getInt_("p_sub_bg", 1);
+  sp.style.fontSize = Math.round(size * 0.85) + "px";
+  sp.style.color = colorCss_(col);
+  sp.style.background = bg === 0 ? "transparent" : (bg === 2 ? "rgba(0,0,0,0.75)" : "rgba(0,0,0,0.41)");
+}
+
+function addSheetRow_(body, o) {
+  var b = document.createElement("button");
+  b.className = "set-opt" + (o.selected ? " sel" : "");
+  b.setAttribute("tabindex", "0");
+  var html = "";
+  if (o.swatch) html += '<span class="so-swatch"></span>';
+  html += '<span class="so-label"></span>';
+  if (o.value !== undefined) html += '<span class="so-val"></span><span class="so-chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M9 6l6 6-6 6"/></svg></span>';
+  else html += '<span class="so-radio"></span>';
+  b.innerHTML = html;
+  b.querySelector(".so-label").textContent = o.label;
+  if (o.value !== undefined) b.querySelector(".so-val").textContent = o.value;
+  if (o.swatch) b.querySelector(".so-swatch").style.background = o.swatch;
+  b.addEventListener("click", o.onClick);
+  body.appendChild(b);
+}
+
+// Subtitle: one sheet with a live preview and Size / Color / Background rows
+function openSubtitleSettings() {
+  setSheetLevel = "subtitle";
+  setSheetHead_("Subtitle", false);
+  document.getElementById("setSheetPreview").style.display = "";
+  updateSubPreview_();
+  var body = document.getElementById("setSheetBody");
+  body.innerHTML = "";
+  SUBTITLE_OPTS.forEach(function (o) {
+    addSheetRow_(body, { label: o.label, value: setItemName_(o), onClick: function () { openSettingChoice(o, true); } });
+  });
+  openSetSheet_();
+}
+
+// A list of choices with a radio dot. inSub = opened from the Subtitle sheet (comes back there after picking)
+function openSettingChoice(r, inSub) {
+  var cur = getInt_(r.key, r.def);
+  setSheetLevel = inSub ? "choice-sub" : "choice";
+  setSheetHead_(r.label, !!inSub);
+  var pv = document.getElementById("setSheetPreview");
+  pv.style.display = inSub ? "" : "none";
+  if (inSub) updateSubPreview_();
+  var body = document.getElementById("setSheetBody");
+  body.innerHTML = "";
+  r.items.forEach(function (it) {
+    addSheetRow_(body, {
+      label: it[1], selected: it[0] === cur,
+      swatch: r.key === "p_sub_color" ? colorCss_(it[0]) : null,
+      onClick: function () {
+        setInt_(r.key, it[0]);
+        renderSettingsList();
+        if (inSub) openSubtitleSettings(); else closeSetSheet();
+      }
+    });
+  });
+  openSetSheet_();
+}
+
+function fmtUsage_(n) { return formatBytes(n || 0); }
+
+function renderStorageUsage() {
+  var host = document.getElementById("storageUsage");
+  if (!host) return;
+  var info = null;
+  try { info = JSON.parse(Android.getStorageInfo()); } catch (e) { }
+  if (!info) { host.innerHTML = '<div class="set-usage-row"><span>Storage info nahi mili</span><span></span></div>'; return; }
+  var html = '<div class="set-usage-row"><span>Downloads</span><span>' + fmtUsage_(info.downloads) + '</span></div>'
+    + '<div class="set-usage-row"><span>App cache</span><span>' + fmtUsage_(info.cache) + '</span></div>';
+  var l0 = info.locations[0];
+  if (l0 && l0.total) html += '<div class="set-usage-row"><span>Phone free space</span><span>' + fmtUsage_(l0.free) + ' / ' + fmtUsage_(l0.total) + '</span></div>';
+  if (info.locations.length > 1) {
+    info.locations.forEach(function (l) {
+      html += '<div class="set-usage-row"><span>' + (l.isDefault ? "Phone (app folder)" : "Custom") + '</span><span>' + fmtUsage_(l.used) + '</span></div>'
+        + (l.isDefault ? "" : '<div class="set-usage-loc"></div>');
+    });
+  }
+  host.innerHTML = html;
+  var locs = host.querySelectorAll(".set-usage-loc"), k = 0;
+  info.locations.forEach(function (l) { if (!l.isDefault && locs[k]) locs[k++].textContent = l.dir; });
+}
+
+var SET_PANELS = { main: "settingsMain", dlloc: "dlLocPanel", history: "historyPanel", about: "aboutPanel", policy: "policyPanel" };
+var curSetPanel = "main";
+
+function showSetPanel(name, title) {
+  Object.keys(SET_PANELS).forEach(function (k) {
+    document.getElementById(SET_PANELS[k]).classList.toggle("hidden", k !== name);
+  });
+  document.getElementById("settingsTitle").textContent = title;
+  curSetPanel = name;
+  dlLocOpen = (name === "dlloc");
+  try { window.scrollTo(0, 0); } catch (e) { }
+}
+
 function openSettingsPage() {
   viewMode = "settings";
   profileViewEl.classList.add("hidden");
   settingsViewEl.classList.remove("hidden");
+  showSetPanel("main", "Settings");
   renderFamilyMode();
-  try { window.scrollTo(0, 0); } catch (e) { }
+  renderSettingsList();
+  renderStorageUsage();
+}
+
+function openHistoryPage() {
+  viewMode = "history";
+  profileViewEl.classList.add("hidden");
+  settingsViewEl.classList.remove("hidden");
+  showSetPanel("history", "History");
+  renderHistory();
+}
+
+function openAboutPage() {
+  viewMode = "about";
+  profileViewEl.classList.add("hidden");
+  settingsViewEl.classList.remove("hidden");
+  showSetPanel("about", "About");
+  var v = "";
+  try { v = String(Android.getAppVersionName() || ""); } catch (e) { }
+  document.getElementById("aboutVer").textContent = v ? "Version " + v : "";
+  document.getElementById("aboutVer2").textContent = v || "-";
 }
 
 function closeSettingsPage() {
   goProfile();
 }
 
+// Back arrow: location sub-page -> Settings, everything else -> Profile
+function settingsBack() {
+  if (dlLocOpen) { openSettingsPage(); return; }
+  if (curSetPanel === "policy") { openAboutPage(); return; }
+  closeSettingsPage();
+}
+
+
+// ---------- About > Privacy Policy / Terms & Conditions ----------
+var POLICY_TEXT = {
+  privacy: { title: "Privacy Policy", sections: [
+    ["Introduction", "Welcome to D-FLIX. We respect your privacy and are committed to protecting it. This Privacy Policy explains how the app handles your information. By using the app, you agree to this policy."],
+    ["Information We Collect", "We may collect basic information that you provide, such as your name, and basic device information (such as device model and app version) that helps the app work properly."],
+    ["How We Use Information", "Information is used to provide and maintain the app, improve its performance and your experience, fix problems, and send important notices about the service."],
+    ["Data Stored on Your Device", "Your settings, watch history, playback progress and downloaded files are stored on your device. You can clear them at any time from the app, or by clearing the app data or uninstalling the app."],
+    ["Permissions", "The app may ask for permissions such as Internet access to stream content and Storage access to save downloads in the folder you choose. You can manage permissions anytime from your device settings."],
+    ["Third-Party Services", "Content is delivered through Google Drive. Your use of such services is also subject to their own terms and privacy policies."],
+    ["Data Security", "We take reasonable steps to protect your information. However, no method of storage or transmission is completely secure, so we cannot guarantee absolute security."],
+    ["Children's Privacy", "The app is not intended for children under 13, and we do not knowingly collect information from them."],
+    ["Changes to This Policy", "We may update this Privacy Policy from time to time. Continued use of the app after changes means you accept the updated policy."]
+  ] },
+  terms: { title: "Terms & Conditions", sections: [
+    ["Acceptance of Terms", "By downloading or using D-FLIX, you agree to these Terms & Conditions. If you do not agree, please do not use the app."],
+    ["Use of the App", "The app is provided for your personal, non-commercial use only. You agree to use it lawfully and not to misuse it, interfere with its operation, or attempt to gain unauthorized access."],
+    ["Content", "All content available through the app belongs to its respective owners. You are responsible for how you use and download content, and for following the copyright laws of your country."],
+    ["Downloads", "Downloaded files are saved on your device. You are responsible for the storage space and for the safekeeping of those files."],
+    ["Restrictions", "You may not copy, modify, sell, distribute or reverse engineer the app or any part of it, except where the law allows."],
+    ["Availability", "We may update, change, suspend or discontinue any part of the app at any time, with or without notice. We do not guarantee that the app will always be available or error-free."],
+    ["Limitation of Liability", "The app is provided \"as is\" without warranties of any kind. To the extent permitted by law, we are not liable for any loss or damage arising from your use of the app."],
+    ["Termination", "We may suspend or end your access to the app if you violate these terms."],
+    ["Changes to These Terms", "We may revise these Terms from time to time. Continued use of the app after changes means you accept the revised Terms."]
+  ] }
+};
+
+function openPolicyPage(kind) {
+  var d = POLICY_TEXT[kind] || POLICY_TEXT.privacy;
+  viewMode = "about";
+  profileViewEl.classList.add("hidden");
+  settingsViewEl.classList.remove("hidden");
+  showSetPanel("policy", d.title);
+  var host = document.getElementById("policyBody");
+  host.innerHTML = "";
+  d.sections.forEach(function (sec) {
+    var h = document.createElement("h3");
+    h.textContent = sec[0];
+    var p = document.createElement("p");
+    p.textContent = sec[1];
+    host.appendChild(h);
+    host.appendChild(p);
+  });
+}
+
+// ---------- Ask where to save when there are 2+ download locations ----------
+function askDlLocation(proceed) {
+  var info = null;
+  try { info = JSON.parse(Android.getStorageInfo()); } catch (e) { }
+  if (!info || !info.locations || info.locations.length < 2) { proceed(); return; }
+  showResumePopup({
+    badge: "SAVE TO", title: "Kaha save karna hai?", sub: "Download ke liye location chuno", pct: null,
+    options: info.locations.map(function (l) {
+      return {
+        primary: !!l.active, icon: "download",
+        label: l.isDefault ? "Phone (app folder)" : l.path,
+        sub: (l.total ? formatBytes(l.free) + " free" : "") + (l.active ? (l.total ? " \u00B7 " : "") + "Last used" : ""),
+        onClick: function () {
+          try { Android.setActiveDownloadLocation(l.path); } catch (e) { }
+          proceed();
+        }
+      };
+    })
+  });
+}
+
+// ---------- Settings > Download location ----------
+function openDlLocPanel() {
+  showSetPanel("dlloc", "Download location");
+  dlLocMsg_("", false);
+  renderDlLocList();
+}
+
+function dlLocMsg_(t, err) {
+  var m = document.getElementById("dlLocMsg");
+  m.textContent = t || "";
+  m.classList.toggle("err", !!err);
+}
+
+function renderDlLocList() {
+  var host = document.getElementById("dlLocList");
+  host.innerHTML = "";
+  var info = null;
+  try { info = JSON.parse(Android.getStorageInfo()); } catch (e) { }
+  if (!info) return;
+  info.locations.forEach(function (l) {
+    var b = document.createElement("button");
+    b.className = "pf-menu-row loc-row";
+    b.setAttribute("tabindex", "0");
+    b.innerHTML = '<span class="pf-menu-row-text"><span class="loc-name"></span><span class="loc-badge"></span><br><span class="set-sub loc-path"></span></span>';
+    b.querySelector(".loc-name").textContent = l.isDefault ? "Phone (app folder)" : l.path;
+    var badge = b.querySelector(".loc-badge");
+    if (l.active) badge.textContent = "Active"; else badge.style.display = "none";
+    b.querySelector(".loc-path").textContent = l.dir + " \u00B7 " + fmtUsage_(l.used) + " used" + (l.total ? " \u00B7 " + fmtUsage_(l.free) + " free" : "");
+    b.addEventListener("click", function () {
+      try { Android.setActiveDownloadLocation(l.path); } catch (e) { }
+      showToast("Naye downloads yaha save honge");
+      renderDlLocList();
+    });
+    host.appendChild(b);
+    if (!l.isDefault) {
+      var d = document.createElement("button");
+      d.className = "loc-del";
+      d.setAttribute("tabindex", "0");
+      d.textContent = "Remove";
+      d.style.margin = "-4px 0 12px 16px";
+      d.addEventListener("click", function () { confirmRemoveLoc(l); });
+      host.appendChild(d);
+    }
+  });
+}
+
+function confirmRemoveLoc(l) {
+  showResumePopup({
+    badge: "REMOVE", title: "Ye location hata dein?", sub: l.path + " \u2014 is folder ki downloaded files app me nahi dikhengi (files phone me rahengi).", pct: null,
+    options: [
+      { primary: false, icon: "restart", label: "Cancel", sub: "", onClick: function () { } },
+      { primary: true, icon: "list", label: "Remove", sub: "", onClick: function () {
+        try { Android.removeDownloadLocation(l.path); } catch (e) { }
+        renderDlLocList();
+      } }
+    ]
+  });
+}
+
+function pickDlFolder() {
+  dlLocMsg_("File manager khul raha hai...", false);
+  try { Android.pickDownloadFolder(); } catch (e) { dlLocMsg_("Ye feature is device par available nahi", true); }
+}
+
+// called from MainActivity after the folder pick: {r: OK|CANCEL|ERR, msg, path}
+function onDlFolderPicked(json) {
+  var o = {};
+  try { o = JSON.parse(json); } catch (e) { }
+  if (o.r === "OK") {
+    dlLocMsg_("Location add ho gayi. Use active karne ke liye us par tap karo.", false);
+    renderDlLocList();
+  } else if (o.r === "CANCEL") {
+    dlLocMsg_("", false);
+  } else {
+    dlLocMsg_(o.msg || "Folder add nahi ho paya", true);
+  }
+}
+
 // Called from MainActivity.onResume (e.g. coming back from the player)
 function onAppResumed() {
-  if (viewMode === "profile") renderHistory();
+  if (viewMode === "profile" || viewMode === "history") renderHistory();
 }
 
 // ---------- small helpers ----------
@@ -3694,10 +4172,24 @@ function decideMultiKind(id, name, q, chain) {
   if (!isSeries) { openMultiMoviePicker(id, name, q); return; }
   var title = parent.name;
   if (/season|^s\d+$/i.test((parent.name || "").trim()) && chain[2]) title = chain[2].name + " - " + parent.name;
-  openEpisodePicker(id, name, q, parent.id, title);
+  // where a downloaded episode goes: Show > Season (or straight into Show when there is no season folder)
+  var dl;
+  if (isSeasonLikeName(parent.name) && chain[2]) dl = { top: chain[2].name, prefix: [parent.name] };
+  else dl = { top: parent.name, prefix: [] };
+  openEpisodePicker(id, name, q, parent.id, title, dl);
 }
 
 // ---------- quality popup (reuses the animated resume popup) ----------
+// Settings > default quality: highest available quality <= the chosen one (else the smallest). null = can't decide.
+function pickQualityFor(qs, want) {
+  var known = (qs || []).filter(function (x) { return x.h < 5000; });
+  if (!known.length) return null;
+  var best = null;
+  known.forEach(function (x) { if (x.h <= want && (best === null || x.h > best)) best = x.h; });
+  if (best === null) { best = known[0].h; known.forEach(function (x) { if (x.h < best) best = x.h; }); }
+  return best;
+}
+
 function showQualityPicker(cfg) {
   // cfg: {badge,title,sub,stateId,qualities,prefH,onPick(h),mode:"watch"|"download",back}
   var isDl = cfg.mode === "download";
@@ -3712,11 +4204,33 @@ function showQualityPicker(cfg) {
   var def = cfg.prefH || 0;
   var hasDef = cfg.qualities.some(function (x) { return x.h === def; });
   if (!hasDef) def = best;
+
+  // Settings: default quality / resume popup OFF -> start without showing this popup
+  try {
+    var skQ = getInt_(isDl ? "dl_q" : "p_wq", 0);
+    var resumeAsk = getBool_("p_resume", true);
+    var usePref = !!(cfg.prefH && hasDef);
+    var autoH = null;
+    if (isDl) {
+      if (skQ > 0) autoH = pickQualityFor(cfg.qualities, skQ);
+    } else if (resumable) {
+      if (!resumeAsk) autoH = usePref ? def : (skQ > 0 ? pickQualityFor(cfg.qualities, skQ) : null);
+      if (!resumeAsk && autoH === null) autoH = def;
+    } else if (skQ > 0) {
+      autoH = usePref ? def : pickQualityFor(cfg.qualities, skQ);
+    }
+    if (autoH !== null && autoH !== undefined) {
+      logEv(isDl ? "dl_quality" : "quality", (cfg.title || "") + " | auto " + autoH);
+      cfg.onPick(autoH);
+      return;
+    }
+  } catch (e) { }
+
   var options = cfg.qualities.map(function (x) {
     var tag = (x.h === def && cfg.prefH ? "Last used" : (x.h >= 5000 ? (x.h === best ? "Best quality" : "Smaller file") : x.h >= 2160 ? "Ultra HD" : x.h >= 1080 ? "Full HD" : x.h >= 720 ? "HD" : "Data saver"));
     return {
       primary: x.h === def, icon: isDl ? "download" : "play", label: x.label,
-      sub: (isDl ? "Download · " : "") + tag + (resumable ? " · resumes from " + fmtTime(st.pos) : ""),
+      sub: (isDl ? "Download \u00B7 " : "") + tag + (resumable ? " \u00B7 resumes from " + fmtTime(st.pos) : ""),
       onClick: function () { logEv(isDl ? "dl_quality" : "quality", (cfg.title || "") + " | " + x.label); cfg.onPick(x.h); }
     };
   });
@@ -3731,7 +4245,7 @@ function showQualityPicker(cfg) {
   }
   showResumePopup({
     badge: cfg.badge, title: cfg.title,
-    sub: cfg.sub + (resumable ? " · stopped at " + fmtTime(st.pos) : ""),
+    sub: cfg.sub + (resumable ? " \u00B7 stopped at " + fmtTime(st.pos) : ""),
     pct: resumable && st.dur > 0 ? st.pos / st.dur : null,
     options: options
   });
@@ -3743,31 +4257,34 @@ function showWatchDownloadChoice(cfg) {
   var st = getPlayStateSafe(cfg.stateId);
   var resumable = st.pos > 5000 && !st.done;
   function backToChoice() { showWatchDownloadChoice(cfg); }
-  var options = [
-    { primary: true, icon: "play", label: "Watch", sub: "Stream now" + (resumable ? " \u00B7 resume from " + fmtTime(st.pos) : "") + " \u00B7 choose quality",
-      onClick: function () {
-        showQualityPicker({ badge: cfg.badge, title: cfg.title, sub: cfg.sub || "Choose quality", stateId: cfg.stateId,
-          qualities: cfg.qualities, prefH: cfg.prefH, mode: "watch", back: backToChoice, onPick: cfg.onWatchPick });
-      } },
-    { icon: "download", label: "Download", sub: "Save offline \u00B7 choose quality",
-      onClick: function () {
-        showQualityPicker({ badge: cfg.badge, title: cfg.title, sub: "Choose quality to download", stateId: cfg.stateId,
-          qualities: cfg.qualities, prefH: 0, mode: "download", back: backToChoice,
-          onPick: function (h) {
-            showOpening(true);
-            resolveMultiJs(cfg.downloadId, h, function (res) {
-              showOpening(false);
-              if (!res) { showToast("Couldn't start download - check your internet connection"); return; }
-              startFileDownload(res.fileId, res.fileName || cfg.title);
-            });
-          } });
-      } }
-  ];
+  function startWatch() {
+    showQualityPicker({ badge: cfg.badge, title: cfg.title, sub: cfg.sub || "Choose quality", stateId: cfg.stateId,
+      qualities: cfg.qualities, prefH: cfg.prefH, mode: "watch", back: backToChoice, onPick: cfg.onWatchPick });
+  }
+  function startDownload() {
+    showQualityPicker({ badge: cfg.badge, title: cfg.title, sub: "Choose quality to download", stateId: cfg.stateId,
+      qualities: cfg.qualities, prefH: 0, mode: "download", back: backToChoice,
+      onPick: function (h) {
+        showOpening(true);
+        resolveMultiJs(cfg.downloadId, h, function (res) {
+          showOpening(false);
+          if (!res) { showToast("Couldn't start download - check your internet connection"); return; }
+          askDlLocation(function () {
+            startFileDownload(res.fileId, res.fileName || cfg.title,
+              { displayName: cfg.dlDisplayName || cfg.title, posterName: cfg.dlPosterName || cfg.dlDisplayName || cfg.title,
+                folderName: cfg.dlFolder, subPath: cfg.dlSubPath });
+          });
+        });
+      } });
+  }
   // (the "Browse files" option was removed on purpose - users can no longer open the raw movie / episode folder)
   showResumePopup({
     badge: cfg.badge, title: cfg.title, sub: "What do you want to do?",
     pct: resumable && st.dur > 0 ? st.pos / st.dur : null,
-    options: options
+    options: [
+      { primary: true, icon: "play", label: "Watch", sub: "Stream now" + (resumable ? " \u00B7 resume from " + fmtTime(st.pos) : "") + " \u00B7 choose quality", onClick: startWatch },
+      { icon: "download", label: "Download", sub: "Save offline \u00B7 choose quality", onClick: startDownload }
+    ]
   });
 }
 
@@ -3787,6 +4304,7 @@ function openMultiMoviePicker(id, name, q) {
 function showMovieQuality(id, name, q) {
   showWatchDownloadChoice({
     badge: "MOVIE", title: cleanTitle(name), sub: "Choose quality", stateId: id, qualities: q, downloadId: id,
+    dlDisplayName: name, dlPosterName: name,
     prefH: getQualityPref(id),
     onWatchPick: function (h) {
       try { Android.setQualityPref(id, h); } catch (e) { }
@@ -3802,9 +4320,11 @@ function showMovieQuality(id, name, q) {
   });
 }
 
-function openEpisodePicker(epId, epName, q, seasonId, seriesTitle) {
+function openEpisodePicker(epId, epName, q, seasonId, seriesTitle, dl) {
   showWatchDownloadChoice({
     badge: "WEB SERIES", title: epName, sub: seriesTitle, stateId: epId, qualities: q, downloadId: epId,
+    dlDisplayName: epName, dlPosterName: (dl && dl.top) || seriesTitle,
+    dlFolder: dl ? dl.top : undefined, dlSubPath: dl ? dl.prefix : undefined,
     prefH: getQualityPref(seasonId),
     onWatchPick: function (h) {
       try { Android.setQualityPref(seasonId, h); } catch (e) { }
@@ -3898,13 +4418,14 @@ function scanFolderForDownload(rootId, rootName, cb) {
   walk(rootId, rootName, [], 0);
 }
 
-function smartFolderDownload(folderId, folderName) {
+function smartFolderDownload(folderId, folderName, ctx) {
+  ctx = ctx || { top: folderName, prefix: [] };
   showToast("Scanning folder: " + folderName);
   showOpening(true);
   scanFolderForDownload(folderId, folderName, function (res) {
     showOpening(false);
     var units = res.units.filter(function (u) { return u.variants.length > 0; });
-    if (!units.length) { plainFolderDownload(folderId, folderName); return; }   // no quality structure: old behaviour
+    if (!units.length) { plainFolderDownload(folderId, folderName, ctx); return; }   // no quality structure: old behaviour
 
     // group the units by season (= the folder that holds the episode folders)
     var groups = {}, order = [];
@@ -3934,6 +4455,16 @@ function smartFolderDownload(folderId, folderName) {
     var pref = getQualityPref("download");
     var def = heights.indexOf(pref) >= 0 ? pref : heights[0];
 
+    // Settings > Default download quality: skip the popup and download at that quality
+    var skDl = getInt_("dl_q", 0);
+    if (skDl > 0) {
+      var phDl = pickQualityFor(heights.map(function (h) { return { h: h }; }), skDl);
+      if (phDl !== null && cover[phDl]) {
+        dlResolveGroups(folderName, glist, phDl, labels, units, res.plain, ctx);
+        return;
+      }
+    }
+
     showResumePopup({
       badge: "DOWNLOAD", title: cleanTitle(folderName),
       sub: "Choose quality \u00B7 " + units.length + " " + (units.length > 1 ? "items" : "item") + (glist.length > 1 ? " in " + glist.length + " groups" : ""),
@@ -3942,19 +4473,19 @@ function smartFolderDownload(folderId, folderName) {
         var c = cover[h];
         var info = (units.length > 1 ? c.n + "/" + units.length + " " + noun : "") + (c.bytes ? (units.length > 1 ? " \u00B7 " : "") + "\u2248 " + formatBytes(c.bytes) : "");
         if (units.length > 1 && c.n < units.length) info += " \u00B7 missing in some";
-        return { primary: h === def, icon: "play", label: labels[h], sub: info, onClick: function () { dlResolveGroups(folderName, glist, h, labels, units, res.plain); } };
+        return { primary: h === def, icon: "play", label: labels[h], sub: info, onClick: function () { dlResolveGroups(folderName, glist, h, labels, units, res.plain, ctx); } };
       })
     });
   });
 }
 
 // For every group (season): is the wanted quality there for ALL its episodes? If not -> ask what to do.
-function dlResolveGroups(folderName, glist, wantH, labels, units, plain) {
+function dlResolveGroups(folderName, glist, wantH, labels, units, plain, ctx) {
   try { Android.setQualityPref("download", wantH); } catch (e) { }
   var choices = {};   // group key -> chosen height (null = skip)
 
   function next(i) {
-    if (i >= glist.length) { dlStartDownload(folderName, glist, choices, plain); return; }
+    if (i >= glist.length) { dlStartDownload(folderName, glist, choices, plain, ctx); return; }
     var g = glist[i];
     var have = 0;
     g.units.forEach(function (u) { if (u.byH[wantH]) have++; });
@@ -3986,7 +4517,12 @@ function dlResolveGroups(folderName, glist, wantH, labels, units, plain) {
   next(0);
 }
 
-function dlStartDownload(folderName, glist, choices, plain) {
+function dlStartDownload(folderName, glist, choices, plain, ctx) {
+  askDlLocation(function () { dlStartDownload_(folderName, glist, choices, plain, ctx); });
+}
+
+function dlStartDownload_(folderName, glist, choices, plain, ctx) {
+  ctx = ctx || { top: folderName, prefix: [] };
   var files = [], skipped = 0, bytes = 0;
   glist.forEach(function (g) {
     var h = choices[g.key];
@@ -4001,14 +4537,14 @@ function dlStartDownload(folderName, glist, choices, plain) {
         });
         v = best;
       }
-      if (v) { files.push({ id: v.file.id, name: v.file.name, subPath: u.subPath }); bytes += v.file.size || 0; }
+      if (v) { files.push({ id: v.file.id, name: v.file.name, subPath: ctx.prefix.concat(u.subPath) }); bytes += v.file.size || 0; }
     });
   });
-  (plain || []).forEach(function (f) { files.push({ id: f.id, name: f.name, subPath: f.subPath }); });
+  (plain || []).forEach(function (f) { files.push({ id: f.id, name: f.name, subPath: ctx.prefix.concat(f.subPath || []) }); });
   if (!files.length) { showToast("Nothing selected to download"); return; }
-  try { Android.downloadSelection(folderName, JSON.stringify(files)); }
+  try { Android.downloadSelection(ctx.top, JSON.stringify(files)); }
   catch (e) { showToast("Content download is not supported on this device"); return; }
-  prefetchDownloadPoster(folderName, { type: "folder", name: folderName });
+  prefetchDownloadPoster(ctx.top, { type: "folder", name: ctx.top });
   showToast("Downloading " + files.length + " file" + (files.length > 1 ? "s" : "") + (bytes ? " \u00B7 \u2248 " + formatBytes(bytes) : "") + (skipped ? " (" + skipped + " skipped)" : ""));
   goDownloads();
 }
@@ -4044,6 +4580,8 @@ function adminScreenState() {
     else if (viewMode === "webseries") { screen = "Web Series tab"; folder = "Web Series"; }
     else if (viewMode === "downloads") { screen = "Downloads"; folder = "Downloads"; }
     else if (viewMode === "profile") { screen = "Profile"; }
+    else if (viewMode === "history") { screen = "History"; }
+    else if (viewMode === "about") { screen = "About"; }
     else if (viewMode === "request") { screen = "Request a movie"; }
     else if (viewMode === "settings") { screen = "Settings"; }
     else { screen = String(viewMode || ""); }
@@ -4064,3 +4602,1143 @@ setInterval(function () {
     Android.reportScreen(st.screen, st.folder, st.search);
   } catch (e) { }   // older APK without reportScreen -> ignore
 }, 1500);
+
+
+// ===========================================================================
+//  SHARE DOWNLOADS OVER WI-FI / HOTSPOT
+//  Phone A: "Share my downloads" -> serves its finished downloads on the local network (ShareServer.java).
+//  Phone / TV B: "Connect to a device" -> finds A, asks the 4-digit code, then the Downloads tab shows A's
+//  downloads (same folder / season / banner layout) and plays them streamed from A. No internet needed.
+// ===========================================================================
+var SHARE_ON_KEY = "dflix_share_on";
+var SHARE_LAST_KEY = "dflix_share_last";
+var sharePushTimer = null;
+var shareScanToken = 0;
+
+function loadDownloadFolderPostersLocal() {
+  try {
+    var raw = localStorage.getItem(DOWNLOAD_FOLDER_POSTERS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch (e) { return {}; }
+}
+
+function shareIsHosting() {
+  try { return localStorage.getItem(SHARE_ON_KEY) === "1"; } catch (e) { return false; }
+}
+
+function buildShareData() {
+  var items = loadDownloadsLocal().filter(function (i) { return i.status === "completed"; }).map(function (i) {
+    return {
+      id: i.id, name: i.name, status: "completed", isFolder: false,
+      folderName: i.folderName || "", subPath: i.subPath || [],
+      displayName: i.displayName || "", posterName: i.posterName || "",
+      posterKey: i.posterKey || "",
+      poster: i.poster || "",
+      ts: i.ts || 0
+    };
+  });
+  var fp = {};
+  var local = loadDownloadFolderPostersLocal();
+  Object.keys(local).forEach(function (k) {
+    if (local[k]) fp[k] = local[k];
+  });
+  return { items: items, folderPosters: fp };
+}
+
+function pushShareData() {
+  if (!shareIsHosting()) return;
+  try { Android.shareSetData(JSON.stringify(buildShareData())); } catch (e) { /* older APK */ }
+}
+
+function schedulePushShareData() {
+  if (!shareIsHosting()) return;
+  clearTimeout(sharePushTimer);
+  sharePushTimer = setTimeout(pushShareData, 1200);
+}
+
+function shareBox() { return document.getElementById("shareBox"); }
+
+// html + {act: handler}; every element with data-act gets its handler
+function shSet(html, handlers) {
+  var box = shareBox();
+  box.innerHTML = html;
+  box.querySelectorAll("[data-act]").forEach(function (el) {
+    var h = handlers && handlers[el.getAttribute("data-act")];
+    if (h) el.addEventListener("click", function () { h(el); });
+  });
+}
+
+function shBtn(act, label, cls) {
+  return '<button class="confirm-btn ' + (cls || "") + '" data-act="' + act + '">' + label + '</button>';
+}
+
+var transferMode = false;   // true = Transfer panel (copy files), false = Share panel (watch)
+var copyPeer = null;        // the device we are receiving files from
+
+function openTransferPanel() {
+  transferMode = true;
+  shareShowHome();
+  document.getElementById("shareOverlay").classList.add("active");
+}
+
+function openSharePanel() {
+  transferMode = false;
+  shareShowHome();
+  document.getElementById("shareOverlay").classList.add("active");
+}
+
+function closeSharePanel() {
+  shareScanToken++;   // ignore any scan still running
+  document.getElementById("shareOverlay").classList.remove("active");
+}
+
+function shareShowHome() {
+  shareScanToken++;
+  if (transferMode) {
+    shSet('<div class="confirm-title">Transfer files</div>'
+      + '<div class="confirm-msg">Copy videos to another phone. Both must be on the same Wi-Fi or phone hotspot.</div>'
+      + '<div class="sh-col">'
+      + shBtn("send", "\uD83D\uDCE4 Send files" + (shareIsHosting() ? " (ON)" : ""), "primary")
+      + shBtn("recv", "\uD83D\uDCE5 Receive files")
+      + shBtn("prog", "Show transfer progress")
+      + shBtn("close", "Close") + '</div>', {
+      send: shareShowHost,
+      recv: shareShowScan,
+      prog: function () { xferHidden = {}; closeSharePanel(); xferTick(); },
+      close: closeSharePanel
+    });
+    return;
+  }
+  var html = '<div class="confirm-title">Share (watch from another phone)</div>'
+    + '<div class="confirm-msg">Both devices must be on the same Wi-Fi or phone hotspot. Internet is not needed.</div>'
+    + '<div class="sh-col">'
+    + shBtn("host", "\uD83D\uDCE4 Share my downloads" + (shareIsHosting() ? " (ON)" : ""), "primary")
+    + shBtn("scan", "\uD83D\uDCFA Connect to a device");
+  if (shareRemote) html += shBtn("disc", "Disconnect from " + escapeHtml(shareRemote.name));
+  html += shBtn("close", "Close") + '</div>';
+  shSet(html, { host: shareShowHost, scan: shareShowScan, disc: function () { shareDisconnect(); closeSharePanel(); }, close: closeSharePanel });
+}
+
+function shareShowHost() {
+  shSet('<div class="confirm-title">Share my downloads</div><div class="confirm-msg">Starting...</div>', {});
+  var cb = registerTempCallback(function (res) {
+    if (!res || !res.ok) {
+      shSet('<div class="confirm-title">Share my downloads</div><div class="confirm-msg">Could not start sharing. Check that Wi-Fi / hotspot is on and try again.</div>'
+        + '<div class="sh-col">' + shBtn("back", "Back") + '</div>', { back: shareShowHome });
+      return;
+    }
+    try { localStorage.setItem(SHARE_ON_KEY, "1"); } catch (e) { }
+    pushShareData();
+    var ips = (res.ips && res.ips.length) ? res.ips.join("  |  ") : "no network found - turn on hotspot / Wi-Fi";
+    var count = loadDownloadsLocal().filter(function (i) { return i.status === "completed"; }).length;
+    shSet('<div class="confirm-title">Sharing is ON</div>'
+      + '<div class="share-code">' + escapeHtml(res.code) + '</div>'
+      + '<div class="share-sub">' + escapeHtml(res.name) + '<br>' + escapeHtml(ips) + '<br>' + count + ' finished download(s) shared<br><br>'
+      + 'On the other device: Downloads &rarr; ' + (transferMode ? 'Transfer &rarr; Receive files' : 'Share &rarr; Connect to a device') + ', then enter this code.</div>'
+      + '<div class="sh-col">' + shBtn("stop", "Stop sharing") + shBtn("back", "Back") + '</div>', {
+      stop: function () {
+        try { Android.shareStop(); } catch (e) { }
+        try { localStorage.setItem(SHARE_ON_KEY, "0"); } catch (e) { }
+        showToast("Sharing stopped");
+        shareShowHome();
+      },
+      back: shareShowHome
+    });
+  });
+  try { Android.shareStart(cb); }
+  catch (e) {
+    delete window[cb];
+    shSet('<div class="confirm-title">Share my downloads</div><div class="confirm-msg">Please update the app to use this feature.</div>'
+      + '<div class="sh-col">' + shBtn("back", "Back") + '</div>', { back: shareShowHome });
+  }
+}
+
+function shareShowScan() {
+  var token = ++shareScanToken;
+  shSet('<div class="confirm-title">Connect to a device</div><div class="confirm-msg">Searching for devices that are sharing...</div>'
+    + '<div class="sh-col">' + shBtn("back", "Cancel") + '</div>', { back: shareShowHome });
+  var cb = registerTempCallback(function (list) {
+    if (token !== shareScanToken) return;   // panel closed / screen changed meanwhile
+    list = list || [];
+    var html = '<div class="confirm-title">Connect to a device</div>';
+    html += list.length
+      ? '<div class="confirm-msg">Select the device:</div>'
+      : '<div class="confirm-msg">No device found. On the other device open ' + (transferMode ? 'Transfer &rarr; Send files' : 'Share &rarr; Share my downloads') + ', and make sure the hotspot / Wi-Fi is on.</div>';
+    html += '<div class="sh-col">';
+    list.forEach(function (d, i) {
+      html += '<button class="confirm-btn share-dev" data-act="dev' + i + '">' + escapeHtml(d.name) + '<small>' + escapeHtml(d.ip) + '</small></button>';
+    });
+    html += shBtn("again", "Search again") + shBtn("manual", "Enter IP manually") + shBtn("back", "Back") + '</div>';
+    var handlers = { again: shareShowScan, manual: shareShowManualIp, back: shareShowHome };
+    list.forEach(function (d, i) { handlers["dev" + i] = function () { shareChooseDevice(d.ip, d.name); }; });
+    shSet(html, handlers);
+  });
+  try { Android.shareScan(cb); }
+  catch (e) {
+    delete window[cb];
+    shSet('<div class="confirm-title">Connect to a device</div><div class="confirm-msg">Please update the app to use this feature.</div>'
+      + '<div class="sh-col">' + shBtn("back", "Back") + '</div>', { back: shareShowHome });
+  }
+}
+
+function shareShowManualIp() {
+  shareShowKeypad({
+    title: "Device IP", sub: "Shown on the sharing device (e.g. 192.168.43.1)", dots: true, max: 15,
+    onDone: function (ip) { shareChooseDevice(ip, ip); },
+    onBack: shareShowScan
+  });
+}
+
+function shareChooseDevice(ip, name) {
+  // same device as last time? try its remembered code first
+  var last = null;
+  try { last = JSON.parse(localStorage.getItem(SHARE_LAST_KEY) || "null"); } catch (e) { }
+  if (last && last.ip === ip && last.code) {
+    shareConnect(ip, name, last.code, function () { shareAskCode(ip, name); });
+  } else {
+    shareAskCode(ip, name);
+  }
+}
+
+function shareAskCode(ip, name) {
+  shareShowKeypad({
+    title: "Enter code", sub: "4-digit code shown on " + name, dots: false, max: 4,
+    onDone: function (code) { shareConnect(ip, name, code, function (status) {
+      showToast(status === 401 ? "Wrong code" : "Couldn't reach the device");
+      shareAskCode(ip, name);
+    }); },
+    onBack: shareShowScan
+  });
+}
+
+// Number pad (works with a TV remote and with touch)
+function shareShowKeypad(cfg) {
+  var buf = "";
+  function draw() {
+    var keys = "";
+    ["1", "2", "3", "4", "5", "6", "7", "8", "9"].forEach(function (k) { keys += shBtn("k" + k, k); });
+    keys += cfg.dots ? shBtn("k.", ".") : '<span></span>';
+    keys += shBtn("k0", "0") + shBtn("del", "\u232B");
+    var html = '<div class="confirm-title">' + escapeHtml(cfg.title) + '</div>'
+      + '<div class="share-sub">' + escapeHtml(cfg.sub || "") + '</div>'
+      + '<div class="share-pin">' + (buf ? escapeHtml(buf) : "&nbsp;") + '</div>'
+      + '<div class="share-keys">' + keys + '</div>'
+      + '<div class="sh-col" style="margin-top:12px">' + (cfg.dots ? shBtn("ok", "Connect", "primary") : "") + shBtn("back", "Back") + '</div>';
+    var h = {
+      del: function () { buf = buf.slice(0, -1); draw(); },
+      back: cfg.onBack || shareShowHome,
+      ok: function () { if (buf.length >= 7) cfg.onDone(buf); else showToast("Enter the full IP"); }
+    };
+    "0123456789.".split("").forEach(function (c) {
+      h["k" + c] = function () {
+        if (buf.length >= cfg.max) return;
+        buf += c;
+        if (!cfg.dots && buf.length === cfg.max) { draw(); cfg.onDone(buf); return; }
+        draw();
+      };
+    });
+    shSet(html, h);
+  }
+  draw();
+}
+
+function shareConnect(ip, name, code, onFail) {
+  shSet('<div class="confirm-title">Connecting...</div><div class="confirm-msg">' + escapeHtml(name) + '</div>', {});
+  var cb = registerTempCallback(function (res) {
+    if (!res || !res.ok) { onFail(res ? res.status : 0); return; }
+    var d = res.data || {};
+    if (transferMode) {
+      copyPeer = { ip: ip, code: code, name: name, items: d.items || [], folderPosters: d.folderPosters || {} };
+      try { localStorage.setItem(SHARE_LAST_KEY, JSON.stringify({ ip: ip, code: code, name: name })); } catch (e) { }
+      openCopyPicker();
+      return;
+    }
+    shareRemote = { ip: ip, code: code, name: name, items: d.items || [], folderPosters: d.folderPosters || {} };
+    try { localStorage.setItem(SHARE_LAST_KEY, JSON.stringify({ ip: ip, code: code, name: name })); } catch (e) { }
+    document.body.classList.add("share-remote");
+    closeSharePanel();
+    goDownloads();
+    updateShareBar();
+    showToast("Connected to " + name);
+  });
+  try { Android.shareFetch(ip, code, cb); }
+  catch (e) { delete window[cb]; onFail(0); }
+}
+
+function shareRefresh() {
+  if (!shareRemote) return;
+  var r = shareRemote;
+  var cb = registerTempCallback(function (res) {
+    if (!shareRemote || shareRemote !== r) return;
+    if (!res || !res.ok) { showToast("Couldn't reach " + r.name); return; }
+    r.items = (res.data && res.data.items) || [];
+    r.folderPosters = (res.data && res.data.folderPosters) || {};
+    if (viewMode === "downloadFolder" && !loadDownloads().some(function (i) { return i.folderName === currentDownloadFolderName; })) goDownloads();
+    else if (viewMode === "downloadFolder") refreshDownloadFolderViewIfOpen();
+    else renderDownloadsList();
+    updateShareBar();
+    showToast("Updated");
+  });
+  try { Android.shareFetch(r.ip, r.code, cb); } catch (e) { delete window[cb]; }
+}
+
+function shareDisconnect() {
+  if (!shareRemote) return;
+  shareRemote = null;
+  document.body.classList.remove("share-remote");
+  updateShareBar();
+  if (viewMode === "downloadFolder") goDownloads(); else renderDownloadsList();
+  showToast("Disconnected");
+}
+
+function updateShareBar() {
+  var bar = document.getElementById("shareBar");
+  if (!bar) return;
+  if (!shareRemote) { bar.classList.add("hidden"); bar.innerHTML = ""; return; }
+  bar.classList.remove("hidden");
+  bar.innerHTML = '<div class="sb-txt">\uD83D\uDCF1 Showing downloads of <b>' + escapeHtml(shareRemote.name) + '</b> (' + shareRemote.items.length + ' files)</div>'
+    + '<button id="shareRefreshBtn">Refresh</button><button id="shareDiscBtn">Disconnect</button>';
+  document.getElementById("shareRefreshBtn").addEventListener("click", shareRefresh);
+  document.getElementById("shareDiscBtn").addEventListener("click", shareDisconnect);
+}
+
+// sharing was ON when the app was closed -> switch it on again
+(function resumeSharingOnStart() {
+  if (!shareIsHosting()) return;
+  setTimeout(function () {
+    try {
+      var cb = registerTempCallback(function (res) { if (res && res.ok) pushShareData(); });
+      Android.shareStart(cb);
+    } catch (e) { }
+  }, 2000);
+})();
+
+// ===================== COPY FROM ANOTHER DEVICE + PROGRESS POPUP =====================
+var COPY_JOB_KEY = "dflix_copy_job";
+var copyMerged = -1;
+var xferHidden = {};
+
+function openCopyPicker() {
+  if (!copyPeer) return;
+  var groups = [], byFolder = {};
+  copyPeer.items.forEach(function (i) {
+    if (!i.folderName) { groups.push({ label: i.displayName || i.name, items: [i] }); return; }
+    var k = "f:" + i.folderName;
+    if (!byFolder[k]) { byFolder[k] = { label: "\uD83D\uDCC1 " + i.folderName, items: [] }; groups.push(byFolder[k]); }
+    byFolder[k].items.push(i);
+  });
+  var html = '<div class="confirm-title">Receive from ' + escapeHtml(copyPeer.name) + '</div><div class="sh-col" style="max-height:55vh;overflow-y:auto">'
+    + shBtn("all", "Copy everything (" + copyPeer.items.length + " files)", "primary");
+  var handlers = {
+    all: function () { startCopy(copyPeer.items); },
+    close: closeSharePanel
+  };
+  groups.forEach(function (g, n) {
+    html += shBtn("g" + n, escapeHtml(g.label) + (g.items.length > 1 ? " (" + g.items.length + ")" : ""), "share-dev");
+    handlers["g" + n] = function () { startCopy(g.items); };
+  });
+  shSet(html + shBtn("close", "Close") + '</div>', handlers);
+  document.getElementById("shareOverlay").classList.add("active");
+}
+
+function startCopy(items) {
+  if (!copyPeer || !items.length) return;
+  var fp = copyPeer.folderPosters || {}, keys = {}, folders = {};
+  function addKey(v) { if (v && String(v).indexOf("data:") !== 0) keys[v] = true; }
+  items.forEach(function (i) {
+    addKey(i.posterKey); addKey(i.poster);
+    if (i.folderName && fp[i.folderName]) { folders[i.folderName] = fp[i.folderName]; addKey(fp[i.folderName]); }
+  });
+  var job = {
+    items: items.map(function (i) { return { id: i.id, name: i.name, size: i.size || 0 }; }),
+    posters: Object.keys(keys)
+  };
+  var started = false;
+  try {
+    started = Android.shareCopyStart(copyPeer.ip, copyPeer.code, JSON.stringify(job));
+  } catch (e) { showToast("Update the app to copy files"); return; }
+  closeSharePanel();
+  if (!started) { showToast("A copy is already running"); return; }
+  try { localStorage.setItem(COPY_JOB_KEY, JSON.stringify({ items: items, folders: folders })); } catch (e) { }
+  copyMerged = -1;
+  xferHidden = {};
+}
+
+// adds finished files to this phone's Downloads, keeping folder / subfolder / order / thumbnails
+function mergeCopied(finished) {
+  if (!finished.length) return;
+  var job = null;
+  try { job = JSON.parse(localStorage.getItem(COPY_JOB_KEY) || "null"); } catch (e) { }
+  if (!job || finished.length === copyMerged) return;
+  var ok = {}, inJob = {}, old = {};
+  finished.forEach(function (id) { ok[id] = true; });
+  job.items.forEach(function (i) { inJob[i.id] = true; });
+  var others = loadDownloadsLocal().filter(function (i) {
+    if (inJob[i.id]) old[i.id] = i;
+    return !inJob[i.id];
+  });
+  var mine = [];
+  job.items.forEach(function (i) {
+    if (!ok[i.id]) { if (old[i.id]) mine.push(old[i.id]); return; }
+    var copy = {};
+    for (var k in i) if (k !== "size") copy[k] = i[k];
+    copy.status = "completed";
+    mine.push(copy);
+  });
+  saveDownloads(mine.concat(others));
+  Object.keys(job.folders).forEach(function (f) { saveDownloadFolderPoster(f, job.folders[f]); });
+  copyMerged = finished.length;
+  if (!shareRemote && viewMode === "downloads") renderDownloadsList();
+}
+
+function xferSize(b) {
+  return b >= 1073741824 ? (b / 1073741824).toFixed(2) + " GB" : (b / 1048576).toFixed(1) + " MB";
+}
+
+function xferCard(title, s) {
+  var pct = s.total > 0 ? Math.min(100, Math.floor(s.done * 100 / s.total)) : 0;
+  var line = s.state === "done" ? "\u2705 Complete" : s.state === "cancelled" ? "Cancelled"
+    : s.state === "error" ? "\u274C " + escapeHtml(s.error || "Failed") : s.state === "lost" ? "\u274C Connection lost"
+    : "File " + s.index + " of " + s.count + (s.speed ? " \u00B7 " + xferSize(s.speed) + "/s" : "");
+  return '<div class="confirm-title">' + escapeHtml(title) + '</div>'
+    + '<div class="share-sub" style="word-break:break-word">' + escapeHtml(s.name || "") + '</div>'
+    + '<div style="height:10px;border-radius:5px;background:rgba(255,255,255,0.15);overflow:hidden">'
+    + '<div style="height:100%;background:#3d8bff;width:' + pct + '%"></div></div>'
+    + '<div class="share-sub" style="margin-top:8px">' + pct + '% \u00B7 ' + xferSize(s.done) + ' / ' + xferSize(s.total)
+    + '<br>' + line + '</div>';
+}
+
+function xferTick() {
+  var mine = null, others = [];
+  try {
+    mine = JSON.parse(Android.shareCopyStatus());
+    others = JSON.parse(Android.shareIncomingStatus());
+  } catch (e) { return; }
+  if (mine.finished) mergeCopied(mine.finished);
+  if (mine.state === "done" || mine.state === "cancelled" || mine.state === "error") {
+    try { localStorage.removeItem(COPY_JOB_KEY); } catch (e) { }
+  }
+
+  var html = "", shown = [], busy = false;
+  if (mine.state !== "idle" && !xferHidden.me) {
+    html = xferCard("\uD83D\uDCE5 Receiving", mine);
+    shown.push("me");
+    busy = mine.state === "copying";
+  }
+  others.forEach(function (s) {
+    var k = "to:" + s.dev;
+    if (s.state === "copying") delete xferHidden[k + ":end"];
+    if (xferHidden[s.state === "copying" ? k : k + ":end"]) return;
+    html += xferCard("\uD83D\uDCE4 Sending to " + s.dev, s);
+    shown.push(s.state === "copying" ? k : k + ":end");
+  });
+
+  var ov = document.getElementById("xferOverlay");
+  if (!html) { if (ov) ov.classList.remove("active"); return; }
+  ov.xferShown = shown;
+  document.getElementById("xferBody").innerHTML = html;
+  document.getElementById("xferCancel").style.display = busy ? "" : "none";
+  ov.classList.add("active");
+}
+
+function hideXfer() {
+  var ov = document.getElementById("xferOverlay");
+  if (!ov) return;
+  (ov.xferShown || []).forEach(function (k) { xferHidden[k] = true; });
+  ov.classList.remove("active");
+}
+
+setInterval(xferTick, 1000);
+
+// ===================== SEARCH HOME: recent searches + TMDB trending =====================
+var RECENT_KEY = "dflix_recent_searches";
+var TREND_KEY = "dflix_trending_cache";
+var TREND_TMDB_KEY = "16b0f944d64a43298cf3ce5fc5852ffb";   // same key as TmdbHelper.java
+var searchIdleDefault = searchIdleState.innerHTML;
+var trendData = null, trendLoading = false;
+
+function loadRecent() {
+  try { return JSON.parse(localStorage.getItem(RECENT_KEY) || "[]"); } catch (e) { return []; }
+}
+function saveRecent(word) {
+  word = String(word || "").trim();
+  if (word.length < 2 || word.charAt(0) === "#") return;
+  var list = loadRecent().filter(function (w) { return w.toLowerCase() !== word.toLowerCase(); });
+  list.unshift(word);
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 10))); } catch (e) { }
+}
+
+function runSearchFor(word) {
+  searchInput.value = word;
+  searchInput.dispatchEvent(new Event("input"));
+  searchBody.scrollTop = 0;
+}
+
+function renderSearchHome() {
+  var recent = loadRecent(), html = "";
+  var head = "padding:14px 16px 8px;font-size:15px;font-weight:700;color:#fff";
+  var chip = "background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.14);color:#eee;border-radius:20px;padding:8px 14px;font-size:13px";
+  if (recent.length) {
+    html += '<div style="' + head + '">Recent Searches</div><div style="display:flex;flex-wrap:wrap;gap:8px;padding:0 16px 6px">';
+    recent.forEach(function (w) {
+      html += '<button class="recent-chip" style="' + chip + '" data-word="' + escapeHtml(w) + '">\uD83D\uDD52 ' + escapeHtml(w) + '</button>';
+    });
+    html += '<button class="recent-clear" style="' + chip + ';color:#00e5ff">\u2715 Clear</button></div>';
+  }
+  [["movie", "\uD83D\uDD25 Trending Movies"], ["tv", "\uD83D\uDCFA Trending Series"]].forEach(function (s) {
+    var items = onlineOn() && trendData && trendData[s[0]];
+    if (!items || !items.length) return;
+    html += '<div style="' + head + '">' + s[1] + '</div><div class="movie-grid">';
+    items.forEach(function (m) {
+      html += '<div class="grid-card trend-card" tabindex="0" data-title="' + escapeHtml(m.title) + '">'
+        + '<img class="thumb" loading="lazy" alt="" src="https://image.tmdb.org/t/p/w342' + escapeHtml(m.poster) + '">'
+        + '<div class="grid-name">' + escapeHtml(m.title) + '</div></div>';
+    });
+    html += '</div>';
+  });
+  searchIdleState.className = html ? "" : "state-screen";
+  html = html || searchIdleDefault;
+  if (searchIdleState.lastHtml === html) return;     // no re-render, TV focus stays put
+  searchIdleState.lastHtml = html;
+  searchIdleState.innerHTML = html;
+}
+
+function loadTrending() {
+  if (!trendData) {
+    try { trendData = JSON.parse(localStorage.getItem(TREND_KEY) || "null"); } catch (e) { }
+  }
+  if (trendLoading || (trendData && Date.now() - trendData.at < 6 * 3600 * 1000)) return;
+  trendLoading = true;
+  function get(type) {
+    return tmdbGet("/3/trending/" + type + "/week?api_key=" + TREND_TMDB_KEY)
+      .then(function (d) {
+        return (d.results || []).filter(function (m) { return !m.adult && m.poster_path; }).slice(0, 12)
+          .map(function (m) { return { title: m.title || m.name, poster: m.poster_path }; });
+      });
+  }
+  Promise.all([get("movie"), get("tv")]).then(function (res) {
+    trendLoading = false;
+    trendData = { at: Date.now(), movie: res[0], tv: res[1] };
+    try { localStorage.setItem(TREND_KEY, JSON.stringify(trendData)); } catch (e) { }
+    renderSearchHome();
+  }).catch(function () { trendLoading = false; });    // offline: keep old cache
+}
+
+searchIdleState.addEventListener("click", function (e) {
+  var el = e.target.closest(".recent-chip, .recent-clear, .trend-card");
+  if (!el) return;
+  if (el.classList.contains("recent-clear")) {
+    try { localStorage.removeItem(RECENT_KEY); } catch (er) { }
+    renderSearchHome();
+  } else if (el.classList.contains("recent-chip")) {
+    saveRecent(el.getAttribute("data-word"));
+    runSearchFor(el.getAttribute("data-word"));
+  } else {
+    // "Name: Subtitle" -> search the main name, folder names rarely have the subtitle
+    runSearchFor(el.getAttribute("data-title").split(":")[0].trim());
+  }
+});
+
+// a result was opened -> remember what was typed
+searchBody.addEventListener("click", function (e) {
+  if (e.target.closest(".grid-card:not(.trend-card)")) saveRecent(searchInput.value);
+}, true);
+searchInput.addEventListener("keydown", function (e) {
+  if (e.key === "Enter") saveRecent(searchInput.value);
+});
+
+
+// =========================================================================
+// HYBRID DRIVE + TMDB EMBED FALLBACK (web.nxsha.app)
+// =========================================================================
+var TMDB_FALLBACK_SEQ = 0;
+
+function getTmdbKeySafe() {
+  try {
+    if (window.Android && typeof Android.getTmdbApiKey === "function") {
+      var k = Android.getTmdbApiKey();
+      if (k && k.trim()) return k.trim();
+    }
+  } catch (e) {}
+  return "16b0f944d64a43298cf3ce5fc5852ffb";
+}
+
+// Link pattern admin panel se aata hai (Firebase /embed_config)
+function validEmbedServer(c) {
+  return !!(c && /^https:\/\/[^\/\s]+$/.test(c.host || "") &&
+    /^\/.*\{id\}/.test(c.movie || "") && /^\/.*\{id\}/.test(c.tv || "") &&
+    c.tv.indexOf("{season}") > -1 && c.tv.indexOf("{episode}") > -1);
+}
+
+// naya format {servers:[...]} aur purana ek-link format dono chalte hain
+function embedServers(c) {
+  var list = c && Array.isArray(c.servers) ? c.servers : [c];
+  return list.filter(validEmbedServer);
+}
+
+function closeServerPicker() {
+  document.getElementById("serverOverlay").classList.remove("active");
+}
+
+function pickEmbedServer(list, done) {
+  if (list.length === 1) return done(list[0]);
+  var box = document.getElementById("serverList");
+  box.textContent = "";
+  list.forEach(function (s, i) {
+    var btn = document.createElement("button");
+    btn.className = "confirm-btn";
+    btn.style.cssText = "display:block;width:100%;margin-bottom:8px;";
+    btn.textContent = s.name || "Server " + (i + 1);
+    btn.onclick = function () { closeServerPicker(); done(s); };
+    box.appendChild(btn);
+  });
+  document.getElementById("serverOverlay").classList.add("active");
+}
+
+function loadEmbedConfig() {
+  var cached = {};
+  try { cached = JSON.parse(localStorage.getItem("dflix_embed_config")) || {}; } catch (e) {}
+  var net = fetch(FIREBASE_DB_URL + "/embed_config.json?t=" + Date.now(), { cache: "no-store" })
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(function (c) {
+      c = c || {};
+      try { localStorage.setItem("dflix_embed_config", JSON.stringify(c)); } catch (e) {}
+      return c;
+    })
+    .catch(function () { return cached; });
+  var slow = new Promise(function (res) { setTimeout(function () { res(cached); }, 2500); });
+  return Promise.race([net, slow]);
+}
+
+function embedToast(msg) {
+  var t = document.createElement("div");
+  t.textContent = msg;
+  t.style.cssText = "position:fixed;left:50%;bottom:90px;transform:translateX(-50%);z-index:100000;background:#222;color:#fff;padding:10px 18px;border-radius:8px;white-space:nowrap;";
+  document.body.appendChild(t);
+  setTimeout(function () { t.remove(); }, 3000);
+}
+
+// Pehle server chuno. Server na ho to aage kuch nahi khulta.
+function chooseServer(done) {
+  loadEmbedConfig().then(function (cfg) {
+    if (cfg.enabled === false) return embedToast("Online streaming abhi band hai");
+    var list = embedServers(cfg);
+    if (!list.length) return embedToast("No Server Available");
+    pickEmbedServer(list, done);
+  });
+}
+
+function openEmbedStream(tmdbId, mediaType, title, season, episode, server) {
+  if (!onlineOn()) return embedToast("Settings me Online Server ON karo");
+  if (!server) {
+    return chooseServer(function (s) {
+      openEmbedStream(tmdbId, mediaType, title, season, episode, s);
+    });
+  }
+  var isTv = mediaType === "tv";
+  var fullTitle = isTv
+    ? (title || "Series") + " S" + (season || 1) + "E" + (episode || 1)
+    : (title || "Movie");
+  var url = server.host + (isTv ? server.tv : server.movie)
+    .split("{id}").join(encodeURIComponent(tmdbId))
+    .split("{season}").join(season || 1)
+    .split("{episode}").join(episode || 1);
+  try {
+    if (window.Android && typeof Android.openEmbedPlayer === "function") {
+      Android.openEmbedPlayer(url, fullTitle, String(tmdbId), mediaType);
+      return;
+    }
+  } catch (e) {}
+  window.open(url, "_blank");
+}
+
+function showTvEpisodeModal(tmdbId, showTitle, server) {
+  var old = document.getElementById("dflixTmdbTvModal");
+  if (old) old.remove();
+
+  var overlay = document.createElement("div");
+  overlay.id = "dflixTmdbTvModal";
+  overlay.style.cssText = "position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.88);display:flex;align-items:center;justify-content:center;padding:16px;";
+
+  var box = document.createElement("div");
+  box.style.cssText = "width:100%;max-width:440px;max-height:85vh;overflow-y:auto;background:#050505;border:1px solid #00d2ff55;border-radius:14px;padding:16px;color:#fff;font-family:sans-serif;box-shadow:0 0 28px rgba(0,210,255,0.18);";
+
+  box.innerHTML =
+    '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">' +
+      '<div style="font-size:15px;font-weight:700;color:#00d2ff;">' + (showTitle || "Web Series") + '</div>' +
+      '<button id="tvModalCloseBtn" style="background:transparent;border:1px solid #333;color:#fff;border-radius:8px;padding:4px 10px;cursor:pointer;">✕</button>' +
+    '</div>' +
+    '<div style="margin-bottom:10px;display:flex;gap:8px;align-items:center;">' +
+      '<label style="font-size:12px;color:#aaa;">Season:</label>' +
+      '<select id="tvModalSeasonSel" style="flex:1;background:#111;color:#fff;border:1px solid #333;border-radius:8px;padding:6px 8px;"></select>' +
+    '</div>' +
+    '<div id="tvModalEpList" style="display:flex;flex-direction:column;gap:8px;">' +
+      '<div style="font-size:12px;color:#888;">Loading seasons...</div>' +
+    '</div>';
+
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+
+  document.getElementById("tvModalCloseBtn").onclick = function () { overlay.remove(); };
+  overlay.onclick = function (e) { if (e.target === overlay) overlay.remove(); };
+
+  var apiKey = getTmdbKeySafe();
+  var seasonSel = document.getElementById("tvModalSeasonSel");
+  var epList = document.getElementById("tvModalEpList");
+
+  function loadEpisodes(seasonNum) {
+    epList.innerHTML = '<div style="font-size:12px;color:#888;">Loading Season ' + seasonNum + ' episodes...</div>';
+    tmdbGet("/3/tv/" + tmdbId + "/season/" + seasonNum + "?api_key=" + encodeURIComponent(apiKey))
+      .then(function (sData) {
+        var eps = (sData && sData.episodes) ? sData.episodes : [];
+        if (!eps.length) {
+          epList.innerHTML = '<div style="font-size:12px;color:#888;">No episodes found.</div>';
+          return;
+        }
+        epList.innerHTML = "";
+        eps.forEach(function (ep) {
+          var row = document.createElement("button");
+          row.style.cssText = "text-align:left;background:#111;border:1px solid #222;color:#fff;border-radius:10px;padding:10px 12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;";
+          row.innerHTML =
+            '<span><strong style="color:#00d2ff;">E' + ep.episode_number + '</strong> &middot; ' + (ep.name || ("Episode " + ep.episode_number)) + '</span>' +
+            '<span style="font-size:11px;color:#00d2ff;">Play ▶</span>';
+          row.onclick = function () {
+            overlay.remove();
+            openEmbedStream(tmdbId, "tv", showTitle, seasonNum, ep.episode_number, server);
+          };
+          epList.appendChild(row);
+        });
+      })
+      .catch(function () {
+        epList.innerHTML = '<div style="font-size:12px;color:#e50914;">Failed to load episodes.</div>';
+      });
+  }
+
+  // Seasons aur Season 1 ke episodes ek hi request me
+  tmdbGet("/3/tv/" + tmdbId + "?api_key=" + encodeURIComponent(apiKey) + "&append_to_response=season/1")
+    .then(function (tvData) {
+      if (tvData && tvData["season/1"]) {
+        TMDB_CACHE["/3/tv/" + tmdbId + "/season/1?api_key=" + encodeURIComponent(apiKey)] = Promise.resolve(tvData["season/1"]);
+      }
+      var seasons = (tvData && tvData.seasons) ? tvData.seasons.filter(function (s) { return s.season_number >= 1; }) : [];
+      if (!seasons.length) seasons = [{ season_number: 1, name: "Season 1" }];
+      seasonSel.innerHTML = "";
+      seasons.forEach(function (s) {
+        var opt = document.createElement("option");
+        opt.value = s.season_number;
+        opt.textContent = s.name || ("Season " + s.season_number);
+        seasonSel.appendChild(opt);
+      });
+      seasonSel.onchange = function () { loadEpisodes(parseInt(seasonSel.value, 10) || 1); };
+      loadEpisodes(seasons[0].season_number);
+    })
+    .catch(function () {
+      seasonSel.innerHTML = '<option value="1">Season 1</option>';
+      loadEpisodes(1);
+    });
+}
+
+function normalizeTitleForMatch(str) {
+  return String(str || "")
+    .toLowerCase()
+    .replace(/\.(mkv|mp4|avi|mov|wmv|flv|webm|m4v|ts|3gp)$/i, "")
+    .replace(/[\[\(\{][^\[\]\(\)\{\}]*[\]\)\}]/g, " ")
+    .replace(/\b(1080p|720p|480p|2160p|4k|8k|hdcam|hdrip|dvdrip|webrip|web[\s._-]?dl|bluray|blu[\s._-]?ray|brrip|bdrip|hdtv|x264|x265|hevc|dual[\s._-]?audio|hindi|english|tamil|telugu|dubbed|esubs?|season\s?\d+|s\d{1,2}\s?e\d{1,3})\b/gi, " ")
+    .replace(/\b(19\d{2}|20\d{2})\b/g, " ")
+    .trim();
+}
+
+// Ek baar aaya data memory me rakho: dobara kholne par turant dikhega
+var TMDB_CACHE = {};
+function tmdbGet(path) {
+  if (!TMDB_CACHE[path]) {
+    TMDB_CACHE[path] = tmdbRequest(path);
+    TMDB_CACHE[path].catch(function () { delete TMDB_CACHE[path]; });
+  }
+  return TMDB_CACHE[path];
+}
+
+var TMDB_CB = 0;
+function tmdbRequest(path) {
+  if (!(window.Android && typeof Android.tmdbGet === "function")) {
+    return fetch("https://api.themoviedb.org" + path).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    });
+  }
+  return new Promise(function (resolve, reject) {
+    var name = "tmdbCb_" + (++TMDB_CB);
+    var timer = setTimeout(function () { delete window[name]; reject(new Error("Timeout")); }, 45000);
+    window[name] = function (body) {
+      clearTimeout(timer);
+      delete window[name];
+      try {
+        if (body === null) throw new Error("Network/DNS error");
+        resolve(JSON.parse(body));
+      } catch (e) { reject(e); }
+    };
+    Android.tmdbGet(path, name);
+  });
+}
+
+// Compare titles: ignore case/punctuation, keep Hindi and other scripts
+function tmdbKeyOf(str) {
+  return String(str || "").toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/['\u2019]/g, "")
+    .replace(/[\x00-\x2f\x3a-\x40\x5b-\x60\x7b-\x7f]+/g, " ")
+    .trim();
+}
+
+// "Pathaan 2023 1080p" -> {text: "Pathaan", year: "2023"}
+function parseTmdbQuery(kw) {
+  var year = "";
+  var text = kw.replace(/\b(480p|720p|1080p|2160p|4k|web[\s.-]?dl|webrip|bluray|hdrip|x264|x265|hevc|s\d{1,2}\s?e\d{1,3})\b/gi, " ")
+    .replace(/[._]+/g, " ").replace(/\s+/g, " ").trim();
+  var m = text.match(/^(.+?)\s*\(?\b((?:19|20)\d{2})\b\)?$/);
+  if (m) { text = m[1].trim(); year = m[2]; }
+  return { text: text || kw, year: year };
+}
+
+// Exact title first, then "starts with", then whole-word, then the rest
+function rankTmdb(items, q) {
+  var want = tmdbKeyOf(q.text), full = tmdbKeyOf(q.text + " " + q.year);
+  function score(it) {
+    var best = 0;
+    [it.title, it.name, it.original_title, it.original_name].forEach(function (n) {
+      var t = tmdbKeyOf(n), v = 0;
+      if (!t) return;
+      if (t === full || t === want) v = 100;
+      else if (t.indexOf(want + " ") === 0) v = 70;
+      else if ((" " + t + " ").indexOf(" " + want + " ") !== -1) v = 50;
+      else if (t.indexOf(want) === 0) v = 40;
+      else if (t.indexOf(want) !== -1) v = 20;
+      if (v > best) best = v;
+    });
+    if (q.year && String(it.release_date || it.first_air_date || "").slice(0, 4) === q.year) best += 60;
+    return best;
+  }
+  return items.map(function (it) { return { it: it, s: score(it) }; })
+    .sort(function (a, b) { return b.s - a.s || (b.it.popularity || 0) - (a.it.popularity || 0); })
+    .map(function (x) { return x.it; });
+}
+
+// Two result pages, plus a year-filtered movie/TV search when a year was typed
+function searchTmdbRanked(q, apiKey) {
+  var base = "?api_key=" + encodeURIComponent(apiKey) + "&include_adult=false&query=" + encodeURIComponent(q.text);
+  function get(path, type) {
+    return tmdbGet(path).then(function (d) {
+      return (d.results || []).map(function (it) { if (type) it.media_type = type; return it; });
+    });
+  }
+  var extra = [];   // page 2 hata diya: sirf 12 result dikhte hain
+  if (q.year) {
+    extra.push(get("/3/search/movie" + base + "&primary_release_year=" + q.year, "movie"));
+    extra.push(get("/3/search/tv" + base + "&first_air_date_year=" + q.year, "tv"));
+  }
+  return Promise.all([get("/3/search/multi" + base)].concat(extra.map(function (p) {
+    return p.catch(function () { return []; });
+  }))).then(function (lists) {
+    var seen = {}, all = [];
+    lists.forEach(function (list) {
+      list.forEach(function (it) {
+        var key = it.media_type + it.id;
+        if ((it.media_type !== "movie" && it.media_type !== "tv") || seen[key]) return;
+        seen[key] = true;
+        all.push(it);
+      });
+    });
+    return rankTmdb(all, q);
+  });
+}
+
+var tmdbDebounce = null;
+function searchTmdbFallback(keyword, driveFiles) {
+  var kw = String(keyword || "").trim();
+  if (kw.length < 2 || !onlineOn()) return;
+  var mySeq = ++TMDB_FALLBACK_SEQ;
+
+  var existing = document.getElementById("dflixTmdbFallbackSection");
+  if (existing) existing.remove();
+
+  var section = document.createElement("div");
+  section.id = "dflixTmdbFallbackSection";
+  section.style.cssText = "margin-top:18px;padding:12px 4px;border-top:1px solid #1e1e1e;";
+  section.innerHTML =
+    '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;padding:0 6px;">' +
+      '<span style="font-size:13px;font-weight:700;color:#00d2ff;">Online Stream (TMDB)</span>' +
+      '<span style="font-size:10px;color:#aaa;border:1px solid #00d2ff55;border-radius:999px;padding:2px 8px;">Embed</span>' +
+    '</div>' +
+    '<div id="dflixTmdbFallbackGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(115px,1fr));gap:10px;padding:0 6px;">' +
+      '<div class="state-screen" style="grid-column:1/-1;"><div class="spinner"></div><div class="msg">Loading...</div></div>' +
+    '</div>';
+
+  if (typeof searchBody !== "undefined" && searchBody) {
+    searchBody.appendChild(section);
+  } else {
+    return;
+  }
+
+  var apiKey = getTmdbKeySafe();
+  var q = parseTmdbQuery(kw);
+
+  // wait for typing to pause, so half-typed words don't fire requests
+  clearTimeout(tmdbDebounce);
+  tmdbDebounce = setTimeout(function () {
+  if (mySeq !== TMDB_FALLBACK_SEQ) return;
+  searchTmdbRanked(q, apiKey)
+    .then(function (rawItems) {
+      if (mySeq !== TMDB_FALLBACK_SEQ) return;
+      var grid = document.getElementById("dflixTmdbFallbackGrid");
+      if (!grid) return;
+
+      // show every TMDB match, including titles that are also on Drive
+      var items = rawItems.slice(0, 12);
+
+      if (!items.length) {
+        grid.innerHTML = '<div style="font-size:12px;color:#888;">No TMDB matches found for "' + escapeHtml(kw) + '".</div>';
+        return;
+      }
+
+      grid.innerHTML = "";
+      items.forEach(function (it) {
+        var isTv = it.media_type === "tv";
+        var title = isTv ? (it.name || it.original_name || "Untitled") : (it.title || it.original_title || "Untitled");
+        var year = ((isTv ? it.first_air_date : it.release_date) || "").slice(0, 4);
+        var poster = it.poster_path ? ("https://image.tmdb.org/t/p/w342" + it.poster_path) : "";
+
+        var card = document.createElement("div");
+        card.style.cssText = "background:#0a0a0a;border:1px solid #1f1f1f;border-radius:10px;overflow:hidden;cursor:pointer;display:flex;flex-direction:column;";
+        card.innerHTML =
+          '<div style="position:relative;aspect-ratio:2/3;background:#111;">' +
+            (poster ? '<img src="' + poster + '" style="width:100%;height:100%;object-fit:cover;display:block;" loading="lazy"/>' : '') +
+            '<span style="position:absolute;top:6px;left:6px;font-size:9px;font-weight:700;background:rgba(0,0,0,0.78);color:#00d2ff;border:1px solid #00d2ff66;border-radius:4px;padding:2px 5px;">' + (isTv ? "TV" : "MOVIE") + '</span>' +
+          '</div>' +
+          '<div style="padding:7px 8px;">' +
+            '<div style="font-size:11px;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(title) + '</div>' +
+            '<div style="font-size:10px;color:#888;margin-top:2px;">' + (year || "Embed") + ' &bull; Online</div>' +
+          '</div>';
+
+        card.onclick = function () {
+          if (isTv) {
+            chooseServer(function (s) { showTvEpisodeModal(it.id, title, s); });
+          } else {
+            openEmbedStream(it.id, "movie", title);
+          }
+        };
+        grid.appendChild(card);
+      });
+    })
+    .catch(function (err) {
+      if (mySeq !== TMDB_FALLBACK_SEQ) return;
+      var grid = document.getElementById("dflixTmdbFallbackGrid");
+      if (grid) {
+        var reason = (err && err.message) || "Network/DNS error";
+        grid.innerHTML = '<div style="font-size:12px;color:#e50914;">TMDB search failed (' + reason + '). Check internet/VPN.</div>';
+      }
+    });
+  }, 200);
+}
+
+
+function syncEmbedDownloads(jsonStr) {
+  try {
+    var arr = JSON.parse(jsonStr || "[]");
+    if (!arr || !arr.length) return;
+    arr.forEach(function (it) {
+      if (!it || !it.id) return;
+      upsertDownloadEntry(Object.assign({
+        id: it.id,
+        name: it.name || "D-FLIX Video.mp4",
+        isFolder: false,
+        status: it.status || "downloading",
+        received: it.received || 0,
+        total: it.total || 0,
+        speed: it.speed || 0,
+        errorMsg: it.errorMsg || "",
+        ts: it.ts || Date.now()
+      }, it.poster ? { poster: it.poster } : {}));
+    });
+    if (viewMode === "downloads") renderDownloadsList();
+  } catch (e) {}
+}
+window.syncEmbedDownloads = syncEmbedDownloads;
+
+// ==========================================================================
+// TMDB: HOME BANNER + MOVIE TAB CATEGORIES
+// ==========================================================================
+function tmdbDay(daysAgo) {
+  return new Date(Date.now() - daysAgo * 86400000).toISOString().slice(0, 10);
+}
+
+function tmdbList(path, params) {
+  return tmdbGet(path + "?api_key=" + encodeURIComponent(getTmdbKeySafe()) + "&include_adult=false" + (params || ""))
+    .then(function (d) { return (d.results || []).filter(function (m) { return !m.adult; }); });
+}
+
+function playTmdbItem(id, type, title) {
+  if (type === "tv") chooseServer(function (s) { showTvEpisodeModal(id, title, s); });
+  else openEmbedStream(id, "movie", title);
+}
+
+function onlineOn() { return getBool_("p_online", true); }
+
+function loadTmdbHero() {
+  resetHeroState();
+  if (!onlineOn()) { heroTagEl.textContent = "LOADING"; heroPlayBtn.onclick = function () { }; return; }
+  var session = heroSession;
+  heroTagEl.textContent = "LOADING";
+  heroPlayBtn.onclick = function () { };
+  function safe(p) { return p.catch(function () { return []; }); }
+  Promise.all([
+    safe(tmdbList("/3/discover/movie", "&region=IN&sort_by=popularity.desc&primary_release_date.gte=" + tmdbDay(75) + "&primary_release_date.lte=" + tmdbDay(0))),
+    safe(tmdbList("/3/discover/tv", "&sort_by=popularity.desc&first_air_date.gte=" + tmdbDay(120) + "&first_air_date.lte=" + tmdbDay(0))),
+    safe(tmdbList("/3/trending/movie/week")),
+    safe(tmdbList("/3/trending/tv/week"))
+  ]).then(function (lists) {
+    if (session !== heroSession) return;
+    var info = [["NEW MOVIE", "movie"], ["NEW SERIES", "tv"], ["TRENDING MOVIE", "movie"], ["TRENDING SERIES", "tv"]];
+    var seen = {};
+    // baari-baari se: 2 new movie/series + 2 trending, phir agla set
+    for (var r = 0; r < 20 && heroCandidates.length < HERO_MAX_CANDIDATES; r++) {
+      lists.forEach(function (list, k) {
+        var m = list[r], type = info[k][1];
+        if (!m || !m.backdrop_path || seen[type + m.id] || heroCandidates.length >= HERO_MAX_CANDIDATES) return;
+        seen[type + m.id] = true;
+        heroCandidates.push({ id: m.id, type: type, name: m.title || m.name, rowTitle: info[k][0],
+          poster: "https://image.tmdb.org/t/p/w780" + m.backdrop_path });
+      });
+    }
+    if (!heroCandidates.length) { setHeroComingSoon(); return; }
+    showHeroCandidate(0);
+    renderHeroDots();
+    resumeHeroCarousel();
+  });
+}
+
+// m = movie filter, t = series filter (null = is type me category nahi hoti)
+var MOVIE_CATS = [
+  { n: "\uD83D\uDD25 Trending", trend: true, m: "", t: "" },
+  { n: "Bollywood", m: "&with_original_language=hi&with_origin_country=IN", t: "&with_original_language=hi&with_origin_country=IN" },
+  { n: "South", m: "&with_original_language=ta%7Cte%7Cml%7Ckn", t: "&with_original_language=ta%7Cte%7Cml%7Ckn" },
+  { n: "Hollywood", m: "&with_original_language=en&with_origin_country=US&without_genres=16", t: "&with_original_language=en&with_origin_country=US&without_genres=16" },
+  { n: "Anime", m: "&with_original_language=ja&with_genres=16", t: "&with_original_language=ja&with_genres=16" },
+  { n: "Animation", m: "&with_genres=16&with_original_language=en", t: "&with_genres=16&with_original_language=en" },
+  { n: "Korean", m: "&with_original_language=ko", t: "&with_original_language=ko" },
+  { n: "Punjabi", m: "&with_original_language=pa", t: "&with_original_language=pa" },
+  { n: "Action", m: "&with_genres=28", t: "&with_genres=10759" },
+  { n: "Comedy", m: "&with_genres=35", t: "&with_genres=35" },
+  { n: "Horror", m: "&with_genres=27", t: null },
+  { n: "Romance", m: "&with_genres=10749", t: null },
+  { n: "Thriller", m: "&with_genres=53", t: null },
+  { n: "Sci-Fi", m: "&with_genres=878", t: "&with_genres=10765" },
+  { n: "Crime", m: "&with_genres=80", t: "&with_genres=80" },
+  { n: "Family", m: "&with_genres=10751", t: "&with_genres=10751" },
+  { n: "Documentary", m: "&with_genres=99", t: "&with_genres=99" },
+  { n: "\uD83D\uDCC1 My Drive", drive: true, m: "", t: "" }
+];
+var movieCat = 0, movieType = "movie", movieSeq = 0, movieObserver = null;
+// har category ka emoji aur rang (MOVIE_CATS ke order me)
+var CAT_LOOK = [
+  ["\uD83D\uDD25", 12], ["\uD83C\uDFAC", 335], ["\uD83C\uDF34", 145], ["\uD83C\uDF1F", 220], ["\u2694\uFE0F", 285], ["\uD83E\uDDF8", 40],
+  ["\uD83C\uDF38", 315], ["\uD83E\uDD41", 28], ["\uD83D\uDCA5", 0], ["\uD83D\uDE02", 48], ["\uD83D\uDC7B", 260], ["\u2764\uFE0F", 345],
+  ["\uD83D\uDD2A", 200], ["\uD83D\uDE80", 190], ["\uD83D\uDD75\uFE0F", 230], ["\uD83D\uDC6A", 100], ["\uD83C\uDF0D", 170], ["\uD83D\uDCC1", 210]
+];
+
+function renderMovieCategories() {
+  var chips = MOVIE_CATS.map(function (c, i) {
+    if (movieType === "tv" && c.t === null) return "";
+    return '<button class="cat-chip cat-tile' + (i === movieCat ? " active" : "") + '" data-cat="' + i + '" style="--h:' + CAT_LOOK[i][1] + '">'
+      + '<span>' + CAT_LOOK[i][0] + '</span>' + c.n.replace(/^(\uD83D\uDD25|\uD83D\uDCC1) /, "") + '</button>';
+  }).join("");
+  contentEl.innerHTML =
+    '<div class="cat-types">' +
+      '<button class="cat-chip' + (movieType === "movie" ? " active" : "") + '" data-type="movie">Movies</button>' +
+      '<button class="cat-chip' + (movieType === "tv" ? " active" : "") + '" data-type="tv">Series</button>' +
+    '</div><div class="cat-bar">' + chips + '</div><div id="catBody"></div>';
+
+  contentEl.querySelectorAll(".cat-chip").forEach(function (b) {
+    b.onclick = function () {
+      var type = b.getAttribute("data-type");
+      if (type) {
+        movieType = type;
+        if (type === "tv" && MOVIE_CATS[movieCat].t === null) movieCat = 0;
+        renderMovieCategories();
+        return;
+      }
+      movieCat = parseInt(b.getAttribute("data-cat"), 10);
+      contentEl.querySelectorAll(".cat-bar .cat-chip").forEach(function (x) { x.classList.toggle("active", x === b); });
+      showMovieCategory();
+    };
+  });
+  showMovieCategory();
+}
+
+function showMovieCategory() {
+  var cat = MOVIE_CATS[movieCat], type = movieType, seq = ++movieSeq;
+  var body = document.getElementById("catBody");
+  if (!body) return;
+  if (movieObserver) { movieObserver.disconnect(); movieObserver = null; }
+  // naya box har baar: purani category ka late data yahan nahi aayega
+  var box = document.createElement("div");
+  body.innerHTML = "";
+  body.appendChild(box);
+
+  if (cat.drive) {
+    loadCategoryFolders(["Bollywood", "Hollywood", "Fast and Furious", "Mission Impossible"], "My Drive", true, MOVIE_TAB_EXTRA_PATHS, box);
+    return;
+  }
+
+  box.innerHTML = '<div class="movie-grid"></div><div class="cat-foot"><button class="cat-chip">Loading...</button></div>';
+  var grid = box.firstChild, more = box.querySelector(".cat-foot button");
+  var page = 0, busy = false, seen = {};
+
+  function load() {
+    if (busy) return;
+    busy = true;
+    more.textContent = "Loading...";
+    var dateKey = type === "tv" ? "first_air_date" : "primary_release_date";
+    var req = cat.trend
+      ? tmdbList("/3/trending/" + type + "/week", "&page=" + (page + 1))
+      : tmdbList("/3/discover/" + type, "&sort_by=popularity.desc&" + dateKey + ".lte=" + tmdbDay(0) + (type === "tv" ? cat.t : cat.m) + "&page=" + (page + 1));
+    req.then(function (items) {
+      if (seq !== movieSeq) return;
+      busy = false;
+      page++;
+      items.forEach(function (m) {
+        if (!m.poster_path || seen[m.id]) return;
+        seen[m.id] = true;
+        var title = m.title || m.name || "Untitled";
+        var card = document.createElement("div");
+        card.className = "grid-card";
+        card.tabIndex = 0;
+        card.innerHTML = '<img class="thumb" loading="lazy" alt="" src="https://image.tmdb.org/t/p/w342' + escapeHtml(m.poster_path) + '">'
+          + '<div class="grid-name">' + escapeHtml(title) + '</div>';
+        card.onclick = function () { playTmdbItem(m.id, type, title); };
+        grid.appendChild(card);
+      });
+      if (!items.length || page >= 500) {
+        more.textContent = grid.children.length ? "Bas itna hi" : "Kuch nahi mila";
+        more.onclick = null;
+      } else {
+        more.textContent = movieObserver ? "Loading..." : "Load More";
+        // dobara observe: footer abhi bhi screen pe ho to agla page turant aaye
+        if (movieObserver) { movieObserver.unobserve(box.lastChild); movieObserver.observe(box.lastChild); }
+      }
+    }).catch(function () {
+      if (seq !== movieSeq) return;
+      busy = false;
+      more.textContent = "Load nahi hua - Retry";
+    });
+  }
+
+  more.onclick = load;
+  if (window.IntersectionObserver) {
+    movieObserver = new IntersectionObserver(function (entries) {
+      // end ya error ke baad auto load band
+      if (page && entries[entries.length - 1].isIntersecting && more.textContent === "Loading..." && more.onclick) load();
+    }, { rootMargin: "600px" });
+    movieObserver.observe(box.lastChild);
+  }
+  load();
+}

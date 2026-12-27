@@ -30,8 +30,7 @@
   .sp{flex:1}
   #center{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:4;font-size:46px;background:rgba(0,0,0,.55);border-radius:50%;width:96px;height:96px;display:flex;align-items:center;justify-content:center;opacity:0;pointer-events:none;transition:opacity .2s}
   #center.show{opacity:1}
-  #spin{position:fixed;left:50%;top:50%;margin:-28px 0 0 -28px;width:56px;height:56px;border:5px solid rgba(255,255,255,.2);border-top-color:#00e5ff;border-radius:50%;animation:sp 1s linear infinite;z-index:4;display:none}
-  @keyframes sp{to{transform:rotate(360deg)}}
+  #spin{position:fixed;left:50%;top:50%;margin:-28px 0 0 -28px;width:56px;height:56px;z-index:4;display:none;pointer-events:none}
   #err{position:fixed;inset:0;z-index:8;background:#000d;display:none;align-items:center;justify-content:center;text-align:center;padding:30px}
   #err .box{max-width:460px}#err h2{margin-bottom:10px}#err p{color:#aaa;line-height:1.6;margin-bottom:16px;font-size:14px}
   #err button{background:#00e5ff;color:#001318;font-weight:700;padding:10px 18px;margin:4px}
@@ -52,7 +51,7 @@
 <body>
 <div id="stage"><video id="v" autoplay></video></div>
 <div id="adult"></div><button id="adultSkip">Skip &#9197;</button>
-<div id="osd"></div><div id="spin"></div><div id="center">&#9654;</div>
+<div id="osd"></div><canvas id="spin" width="112" height="112"></canvas><div id="center">&#9654;</div>
 <div id="top"><button id="bBack" title="Close (Esc)">&#8592; Back</button><div id="title"></div></div>
 <div id="bar">
   <div id="seekrow"><span class="t" id="tc">0:00</span>
@@ -98,10 +97,34 @@
     clearSubs(); $("bAu").style.display = "none";
     if (o.title) { $("title").textContent = o.title; document.title = o.title + " - D-FLIX"; }
     v.__resume = o.start > 3000 ? o.start / 1000 : 0;
+    if (info.boost) v.crossOrigin = "anonymous";   // src se pehle zaroori
     v.src = o.url; v.load();
     var p = v.play(); if (p && p.catch) p.catch(function () {});
   });
   dp.onOsd(osd);
+  var actx = null, gain = null;
+  function applyBoost() {
+    if (!info.boost || !v.crossOrigin) return;
+    try {
+      if (!actx) {
+        actx = new AudioContext(); gain = actx.createGain();
+        actx.createMediaElementSource(v).connect(gain); gain.connect(actx.destination);
+      }
+      gain.gain.value = Math.pow(10, info.boost / 2000);   // millibel -> gain
+      actx.resume();
+    } catch (e) { osd("Audio boost nahi chala"); }
+  }
+  function askResume(sec) {
+    var old = $("resumeAsk"); if (old) old.remove();
+    var b = document.createElement("button");
+    b.id = "resumeAsk";
+    var m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+    b.textContent = "Resume " + m + ":" + (s < 10 ? "0" : "") + s + " se \u00B7 Shuru se chalane ke liye click karo";
+    b.style.cssText = "position:fixed;left:50%;bottom:120px;transform:translateX(-50%);z-index:50;padding:10px 18px;border:0;border-radius:8px;background:#222;color:#fff;cursor:pointer";
+    b.onclick = function (e) { e.stopPropagation(); v.currentTime = 0; b.remove(); };
+    document.body.appendChild(b);
+    setTimeout(function () { b.remove(); }, 8000);
+  }
   // ---- Family Mode: adult scene me black screen + text + mute + Skip ----
   var adult = { family: false, segs: [], text: "" }, adultCur = null, adultMuteSaved = null;
   dp.onAdult(function (a) { adult = a || adult; adultOff(); });
@@ -140,6 +163,13 @@
   });
 
   v.addEventListener("loadedmetadata", function () {
+    if (info.speed) v.playbackRate = info.speed;
+    applyBoost();
+    if (info.ask && v.__resume) askResume(v.__resume);
+    v.style.objectFit = ["contain", "cover", "fill"][info.aspect || 0];
+    fit = !info.aspect;
+    var cs = document.getElementById("cueStyle") || document.head.appendChild(Object.assign(document.createElement("style"), { id: "cueStyle" }));
+    cs.textContent = info.cue || "";
     initAudio();
     $("td").textContent = fmt(v.duration);
     if (v.__resume && !resumed) { v.currentTime = v.__resume; resumed = true; }
@@ -155,7 +185,7 @@
   });
   // position main process ko har 1 sec (wahi history/resume save karta hai)
   setInterval(function () { if (!v.paused && isFinite(v.duration) && v.duration > 0) { try { dp.send("tick", Math.round(v.currentTime * 1000), Math.round(v.duration * 1000)); } catch (e) {} } }, 1000);
-  v.addEventListener("ended", function () { $("bPlay").innerHTML = "&#9654;"; try { dp.send("ended"); } catch (e) {} showUI(true); });
+  v.addEventListener("ended", function () { $("bPlay").innerHTML = "&#9654;"; try { if (info.autoplay !== false) dp.send("ended"); } catch (e) {} showUI(true); });
   v.addEventListener("error", function () {
     $("spin").style.display = "none";
     var c = v.error ? v.error.code : 0;
@@ -311,8 +341,8 @@
     showUI();
     switch (e.key) {
       case " ": case "k": case "K": e.preventDefault(); toggle(); break;
-      case "ArrowRight": seekBy(e.shiftKey ? 30 : 10); break;
-      case "ArrowLeft": seekBy(e.shiftKey ? -30 : -10); break;
+      case "ArrowRight": seekBy(e.shiftKey ? 30 : (info.skip || 10)); break;
+      case "ArrowLeft": seekBy(e.shiftKey ? -30 : -(info.skip || 10)); break;
       case "ArrowUp": e.preventDefault(); setVol(v.volume + 0.05); break;
       case "ArrowDown": e.preventDefault(); setVol(v.volume - 0.05); break;
       case "m": case "M": v.muted = !v.muted; muteIcon(); break;
@@ -330,6 +360,28 @@
     }
   });
   showUI();
+})();
+</script>
+<script>
+// Android LoadingRingView jaisi ring: ghoomta hua arc jo lamba-chhota hota hai + ulti disha me violet arc
+(function () {
+  var c = document.getElementById("spin"), g = c.getContext("2d"), shownAt = 0, D = Math.PI / 180;
+  function arc(r, start, sweep, color, width) { g.beginPath(); g.arc(56, 56, r, start * D, (start + sweep) * D); g.strokeStyle = color; g.lineWidth = width; g.stroke(); }
+  function draw() {
+    requestAnimationFrame(draw);
+    if (c.style.display !== "block") { shownAt = 0; return; }
+    var now = performance.now();
+    if (!shownAt) shownAt = now;
+    c.style.opacity = Math.min(1, (now - shownAt) / 220);
+    var w = 6, r = 56 - w * 1.5, rot = (now % 1400) / 1400 * 360, p = (now % 2600) / 1300, tri = p <= 1 ? p : 2 - p;
+    var sweep = 28 + 222 * (Math.cos((tri + 1) * Math.PI) / 2 + 0.5), start = rot - 90 - sweep / 2;
+    g.clearRect(0, 0, 112, 112); g.lineCap = "round";
+    arc(r, 0, 360, "rgba(255,255,255,0.16)", w);
+    arc(r - w * 0.7, start, sweep, "rgba(0,229,255,0.24)", w * 2.4);
+    arc(r, start, sweep, "#00e5ff", w);
+    arc(r * 0.66, -rot * 2, 110, "#a970ff", w);
+  }
+  draw();
 })();
 </script>
 </body>
